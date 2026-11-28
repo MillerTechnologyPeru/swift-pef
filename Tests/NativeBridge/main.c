@@ -1,0 +1,66 @@
+#include "mora.h"
+#include <assert.h>
+#include <stdio.h>
+
+extern void mora_test_leaf(void);
+extern void mora_test_import(void);
+extern MORAStatus check_preserved_fprs(const MORATVector *, MORAInvocationFrame *,
+                                       MORADispatchFunction, void *, double *,
+                                       MORAStatus (*)(const MORATVector *, MORAInvocationFrame *,
+                                                      MORADispatchFunction, void *));
+
+typedef struct {
+    MORATVector vector;
+    unsigned calls;
+    unsigned depth;
+} DispatchContext;
+
+static void dispatch(uint32_t symbol, MORAInvocationFrame *frame, void *opaque) {
+    DispatchContext *context = opaque;
+    assert(symbol == 37);
+    assert((frame->callerSP & 15) == 0);
+    ++context->calls;
+    if (context->depth == 0) {
+        context->depth = 1;
+        MORAInvocationFrame nested = {0};
+        nested.gpr[0] = 100;
+        assert(mora_call(&context->vector, &nested, dispatch, context) == MORA_STATUS_SUCCESS);
+        assert(nested.returnGPR == 137);
+        assert(nested.returnGPR2 == 99);
+        assert(nested.returnFPR == 2.5);
+        context->depth = 0;
+    }
+    frame->returnGPR = frame->gpr[0] + symbol;
+    frame->returnGPR2 = 99;
+    frame->returnFPR = 2.5;
+}
+
+int main(void) {
+    uint32_t toc = 7;
+    MORATVector leaf = {(uintptr_t)mora_test_leaf, (uintptr_t)&toc};
+    MORAInvocationFrame frame = {0};
+    for (unsigned i = 0; i < 8; ++i) { frame.gpr[i] = i + 1; }
+    for (unsigned i = 0; i < 13; ++i) { frame.fpr[i] = i + 1; }
+    double sentinels[5] = {109, 110, 111, 112, 113};
+    assert(check_preserved_fprs(&leaf, &frame, dispatch, NULL, sentinels, mora_call) == MORA_STATUS_SUCCESS);
+    for (unsigned i = 0; i < 5; ++i) { assert(sentinels[i] == 109 + i); }
+    assert(frame.returnGPR == 43);
+    assert(frame.returnGPR2 == (43 ^ 0x1234));
+    assert(frame.returnFPR == 91);
+    assert((frame.callerSP & 15) == 0);
+
+    MORATVector imported = {mora_import_thunk_address(), 37};
+    DispatchContext context = {
+        .vector = {(uintptr_t)mora_test_import, (uintptr_t)&imported}
+    };
+    for (unsigned i = 0; i < 2; ++i) {
+        frame.gpr[0] = 5;
+        assert(mora_call(&context.vector, &frame, dispatch, &context) == MORA_STATUS_SUCCESS);
+        assert(frame.returnGPR == 42);
+        assert(frame.returnGPR2 == 99);
+        assert(frame.returnFPR == 2.5);
+    }
+    assert(context.calls == 4);
+    puts("PPC32 bridge: register arguments, TOC, returns, imports, nested entry, and f9-f13 preservation passed");
+    return 0;
+}

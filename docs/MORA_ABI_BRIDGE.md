@@ -74,10 +74,27 @@ The current arm64 macOS Xcode build succeeds: 239 tests pass and two native-only
 skipped. Those tests contain MORA assembly fixtures for all captured GPR/FPR arguments,
 TOC access, return registers, and native import dispatch with an opaque context.
 
-The installed Apple clang has no PowerPC assembler backend: attempting to assemble with
-`-target powerpc-unknown-linux-gnu` reports an unknown target triple. Therefore the native
-assembly and Linux-only C implementation have not yet been cross-built or executed.
-Passing host tests does not establish native bridge correctness.
+The bridge and Linux-only C implementation also cross-build with GCC 12 for big-endian
+Linux PPC32. A standalone PIE test executable loads the bridge as a shared library and
+passes under QEMU user-mode emulation. It checks all register arguments, TOC access,
+integer/floating-point results, import symbols/context, repeated same-thread nested entry,
+and explicit f9–f13 sentinels across a guest that clobbers those registers.
+
+Run the standalone harness on Linux with `gcc-powerpc-linux-gnu` and `qemu-user` installed:
+
+```sh
+sh Tests/NativeBridge/run.sh
+```
+
+From a Docker-capable host, the amd64 Debian image provides those cross-toolchain packages:
+
+```sh
+docker run --platform linux/amd64 --rm -v "$PWD:/work" -w /work debian:bookworm-slim \
+    sh -c 'apt-get update -qq && apt-get install -y -qq gcc-powerpc-linux-gnu qemu-user && sh Tests/NativeBridge/run.sh'
+```
+
+This validates the native assembly independently of Swift's PPC32 runtime. It does not
+establish that a complete Swift PPC32 application or the native PEF runner works.
 
 On a Linux PPC32 toolchain, first assemble the bridge and fixtures, then run:
 
@@ -85,10 +102,8 @@ On a Linux PPC32 toolchain, first assemble the bridge and fixtures, then run:
 swift test --filter MORABridgeTests
 ```
 
-Before integrating the native runner, also verify host nonvolatile register preservation,
-nested guest callbacks, concurrent host entry serialization, and PIE/shared-library linking
-on real hardware or a suitable PPC32 environment. The existing leaf fixture deliberately
-clobbers f9–f13; add an explicit host-register sentinel harness for preservation checks.
+Before integrating the native runner, also verify concurrent host entry serialization,
+the remaining nonvolatile registers, and execution on real PPC32 hardware.
 
 ## References
 

@@ -2,6 +2,7 @@
 #define CMORA_MORA_H
 
 #include <stdint.h>
+#include <stddef.h>
 #include "mora_offsets.h"
 
 #ifdef __cplusplus
@@ -35,6 +36,9 @@ typedef enum MORAStatus {
 
 /// Nonzero only on big-endian Linux PPC32. Returns zero on all other targets.
 uintptr_t mora_import_thunk_address(void);
+
+/// Publish newly written instructions before executing them. Does not change page permissions.
+void mora_flush_instruction_cache(void *address, size_t byteCount);
 
 /// Invoke register-only MORA arguments on the calling thread's stack.
 /// Native entries are serialized; same-thread nested callbacks are supported.

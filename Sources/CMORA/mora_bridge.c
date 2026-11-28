@@ -1,6 +1,12 @@
 #include "mora.h"
 #include <stddef.h>
 
+void mora_flush_instruction_cache(void *address, size_t byteCount) {
+    if (address && byteCount) {
+        __builtin___clear_cache((char *)address, (char *)address + byteCount);
+    }
+}
+
 _Static_assert(sizeof(MORATVector) == 8, "MORA TVector size");
 _Static_assert(offsetof(MORATVector, tocAddress) == 4, "MORA TVector TOC");
 _Static_assert(offsetof(MORAInvocationFrame, gpr) == MORA_FRAME_GPR, "MORA GPR offset");

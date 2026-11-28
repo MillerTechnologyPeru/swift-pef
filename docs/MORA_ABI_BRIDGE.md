@@ -7,6 +7,12 @@ from the native PEF runner: BlueBox still reports nativeExecutionUnavailable on 
 native section mapping, import-vector construction, and execution integration are implemented.
 Toolbox behavior belongs in Graphite; this layer only transports ABI state and dispatches calls.
 
+`MappedPEFSection` now reserves writable, page-rounded memory with checked power-of-two
+alignment for unpacking and relocation. `sealExecutable()` flushes the instruction cache,
+changes the section to read/execute, and reports protection failures. The original mapping
+and its alignment padding are released together. The mapper is not yet wired into a native
+PEF image loader; writable executable-data sections still need a separate policy.
+
 The C entry point is:
 
 ```c
@@ -79,6 +85,8 @@ Linux PPC32. A standalone PIE test executable loads the bridge as a shared libra
 passes under QEMU user-mode emulation. It checks all register arguments, TOC access,
 integer/floating-point results, import symbols/context, repeated same-thread nested entry,
 and explicit f9–f13 sentinels across a guest that clobbers those registers.
+The harness also executes an anonymous mapping, rewrites its instructions while writable,
+and republishes it as read/execute through the instruction-cache helper.
 
 Run the standalone harness on Linux with `gcc-powerpc-linux-gnu` and `qemu-user` installed:
 

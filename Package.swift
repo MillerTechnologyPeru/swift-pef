@@ -23,6 +23,7 @@ import PackageDescription
 // Tested synchronous parameter-block reads preserve packed IOParam fields and checked guest output.
 // Tested CFM symbol lookup exposes the prepared application's relocated export metadata.
 // The interpreted execution backend is excluded when targeting 32-bit PowerPC.
+// Native section mapping tests cover writable preparation, alignment, and executable sealing.
 // PEFKit is Foundation-free. CResourceIO isolates platform xattr calls from the format parsers.
 // Embedded Swift is not enabled or validated yet; it also needs BinaryParsingEmbedded.
 

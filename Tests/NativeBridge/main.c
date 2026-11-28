@@ -1,6 +1,8 @@
 #include "mora.h"
 #include <assert.h>
 #include <stdio.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 extern void mora_test_leaf(void);
 extern void mora_test_import(void);
@@ -61,6 +63,23 @@ int main(void) {
         assert(frame.returnFPR == 2.5);
     }
     assert(context.calls == 4);
+    // Execute freshly mapped instructions, then rewrite and publish them again.
+    const size_t pageSize = (size_t)sysconf(_SC_PAGESIZE);
+    uint32_t *code = mmap(NULL, pageSize, PROT_READ | PROT_WRITE,
+                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(code != MAP_FAILED);
+    MORATVector mapped = {(uintptr_t)code, 0};
+    for (unsigned result = 42; result <= 43; ++result) {
+        assert(mprotect(code, pageSize, PROT_READ | PROT_WRITE) == 0);
+        code[0] = 0x38600000 | result; /* li r3,result */
+        code[1] = 0x4e800020; /* blr */
+        mora_flush_instruction_cache(code, 8);
+        assert(mprotect(code, pageSize, PROT_READ | PROT_EXEC) == 0);
+        assert(mora_call(&mapped, &frame, dispatch, NULL) == MORA_STATUS_SUCCESS);
+        assert(frame.returnGPR == result);
+    }
+    assert(munmap(code, pageSize) == 0);
+    puts("PPC32 mapped code: writable preparation, executable sealing, and republishing passed");
     puts("PPC32 bridge: register arguments, TOC, returns, imports, nested entry, and f9-f13 preservation passed");
     return 0;
 }

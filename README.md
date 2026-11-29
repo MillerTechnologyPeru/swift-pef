@@ -112,9 +112,11 @@ is not yet orchestrated automatically. Exit codes are 0 for a guest return,
 124 for the instruction limit, 1 for an execution stop, and 2 for a loading or argument error.
 The Graphite and device integrations below describe the intended architecture.
 
-Native PPC32 ABI bridge groundwork is documented in [MORA_ABI_BRIDGE.md](docs/MORA_ABI_BRIDGE.md).
-The C register-call API and host checks are implemented; native assembly validation and
-integration into the PPC32 runner remain pending.
+Native PPC32 execution is documented in [MORA_ABI_BRIDGE.md](docs/MORA_ABI_BRIDGE.md).
+The CLI now selects the native fragment runner on PPC32, with initial Graphite clock imports.
+The C bridge passes cross-built QEMU checks; full Swift PPC32 execution and
+broader Graphite application support remain pending. Native execution has no instruction budget
+or fault containment; explicit instruction-limit and framebuffer options are rejected on PPC32.
 
 ## Targets
 - **`PEFKit`**: Foundation-free Swift library (Embedded Swift validation pending) implementing the `Joy!peff` container parser, `pidata` pattern-initialized data decompressor, 16-bit loader relocation VM, `PEFComputeHashWord` symbol lookup, and Resource Fork readers (AppleDouble `._*`, MacBinary `.bin`, Linux `xattr`).

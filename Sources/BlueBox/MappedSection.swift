@@ -10,6 +10,7 @@ enum BlueBoxError: Error {
     case nativeExecutionUnavailable
     case mmapFailed
     case sectionProtectionFailed
+    case unsupportedNativeSection(PEFSectionKind)
     case addressSpaceReservationFailed
     case invalidGuestRange
     case guestMemoryCommitFailed
@@ -62,6 +63,12 @@ struct MappedPEFSection: ~Copyable {
     func sealExecutable() throws(BlueBoxError) {
         mora_flush_instruction_cache(baseAddress, byteCount)
         guard mprotect(baseAddress, byteCount, PROT_READ | PROT_EXEC) == 0 else {
+            throw .sectionProtectionFailed
+        }
+    }
+
+    func sealReadOnly() throws(BlueBoxError) {
+        guard mprotect(baseAddress, byteCount, PROT_READ) == 0 else {
             throw .sectionProtectionFailed
         }
     }

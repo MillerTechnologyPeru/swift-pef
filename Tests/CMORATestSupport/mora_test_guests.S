@@ -52,5 +52,27 @@ mora_test_import:
     mtlr 0
     blr
     .size mora_test_import,.-mora_test_import
+
+    .globl mora_test_stopping_import
+    .type mora_test_stopping_import,@function
+mora_test_stopping_import:
+    mflr 0
+    stw 0,8(1)
+    stwu 1,-64(1)
+    lwz 12,0(2)
+    lwz 2,4(2)
+    /* Deliberately leave guest nonvolatile registers dirty when stopped. */
+    li 14,123
+    li 31,456
+    .irp reg,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    fmr \reg,1
+    .endr
+    li 0,0
+    mtcr 0
+    mtctr 12
+    bctrl
+    /* A successful stop must never execute this instruction. */
+    trap
+    .size mora_test_stopping_import,.-mora_test_stopping_import
     .section .note.GNU-stack,"",@progbits
 #endif

@@ -72,6 +72,7 @@ mora_to_sysv_thunk:
     lwz     %r12, 0(%r12)
     lwz     %r2,  MORA_CONTEXT_HOST_R2(%r12)
     lwz     %r13, MORA_CONTEXT_HOST_R13(%r12)
+    stw     %r12, 200(%r1)         /* Context survives the C dispatcher call. */
 
     /* C ABI: dispatch(symbolIndex, &frame, userData). */
     lwz     %r3, 196(%r1)
@@ -85,6 +86,16 @@ mora_to_sysv_thunk:
     lwz     %r3,  (16 + MORA_FRAME_RETURN_GPR)(%r1)          /* frame.returnGPR */
     lwz     %r4,  (16 + MORA_FRAME_RETURN_GPR2)(%r1)          /* frame.returnGPR2 */
     lfd     %f1,  (16 + MORA_FRAME_RETURN_FPR)(%r1)          /* frame.returnFPR */
+
+    /* A stop is observed only after all host dispatcher frames have returned. */
+    lwz     %r12, 200(%r1)
+    lwz     %r0, MORA_CONTEXT_STOP(%r12)
+    cmpwi   %r0, 0
+    beq     .Lresume_guest
+    lwz     %r31, MORA_CONTEXT_HOST_FRAME(%r12)
+    lwz     %r1, MORA_CONTEXT_HOST_SP(%r12)
+    b       .Lguest_return
+.Lresume_guest:
 
     /* Restore guest r13, r2, SP, CR, LR */
     lwz     %r13, 192(%r1)
@@ -108,8 +119,8 @@ mora_sysv_to_guest:
     mflr    %r0
     stw     %r0, 4(%r1)
 
-    /* 24-byte linkage + 136-byte register argument homes + host saves, aligned to 16. */
-    stwu    %r1, -256(%r1)
+    /* Save all host nonvolatile state: a stopped call may bypass guest epilogues. */
+    stwu    %r1, -448(%r1)
     stw     %r2, 160(%r1)
     stw     %r13, 164(%r1)
     stw     %r31, 168(%r1)
@@ -120,8 +131,16 @@ mora_sysv_to_guest:
     stfd    %f11, 192(%r1)
     stfd    %f12, 200(%r1)
     stfd    %f13, 208(%r1)
+    stmw    %r14, 216(%r1)
+    mfcr    %r0
+    stw     %r0, 288(%r1)
+    .irp reg,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    stfd    %f\reg, (296 + 8 * (\reg - 14))(%r1)
+    .endr
     stw     %r2, MORA_CONTEXT_HOST_R2(%r5)
     stw     %r13, MORA_CONTEXT_HOST_R13(%r5)
+    stw     %r1, MORA_CONTEXT_HOST_SP(%r5)
+    stw     %r4, MORA_CONTEXT_HOST_FRAME(%r5)
 
     mr      %r31, %r4               /* r31 = frame pointer */
     stw     %r1, MORA_FRAME_CALLER_SP(%r31)
@@ -157,7 +176,8 @@ mora_sysv_to_guest:
 
     bctrl
 
-    /* Save guest return values back into frame */
+.Lguest_return:
+    /* Save guest return values back into frame, including stopped imports. */
     stw     %r3,  MORA_FRAME_RETURN_GPR(%r31)         /* frame.returnGPR */
     stw     %r4,  MORA_FRAME_RETURN_GPR2(%r31)         /* frame.returnGPR2 */
     stfd    %f1,  MORA_FRAME_RETURN_FPR(%r31)         /* frame.returnFPR */
@@ -168,12 +188,18 @@ mora_sysv_to_guest:
     lfd     %f11, 192(%r1)
     lfd     %f12, 200(%r1)
     lfd     %f13, 208(%r1)
+    .irp reg,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    lfd     %f\reg, (296 + 8 * (\reg - 14))(%r1)
+    .endr
+    lwz     %r0, 288(%r1)
+    mtcr    %r0
+    lmw     %r14, 216(%r1)
 
     /* Restore host registers */
     lwz     %r2, 160(%r1)
     lwz     %r13, 164(%r1)
     lwz     %r31, 168(%r1)
-    addi    %r1,  %r1, 256
+    addi    %r1,  %r1, 448
     lwz     %r0,  4(%r1)
     mtlr    %r0
     blr

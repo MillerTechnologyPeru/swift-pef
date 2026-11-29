@@ -148,4 +148,24 @@ private let nativeImageDispatch: MORADispatchFunction = { symbol, frame, context
             }
         }
     }
+
+    @Test(.enabled(if: mora_import_thunk_address() != 0)) func nativeLaunchContextAndRunnerUseOwnedMappings() throws {
+        try nativeImageFixture().withUnsafeBytes { bytes in
+            let context = try NativeLaunchContext(bytes: bytes, application: nil)
+            let memory = try NativeGuestMemory(regions: context.regions)
+            #expect(memory.read(at: context.containerAddress, count: bytes.count) == Array(bytes))
+            #expect(!memory.write(at: context.address, bytes: [0]))
+            let pointer = try #require(memory.read(at: context.address + 16, count: 4))
+            #expect(pointer == nativeWord(context.containerAddress))
+            let report = try NativePEFRunner.run(bytes: bytes) { imported, frame, _ in
+                #expect(imported.symbol == "foo")
+                frame.returnGPR = 75
+                return true
+            }
+            #expect(report.call.status == MORA_STATUS_SUCCESS)
+            #expect(report.entry == .main)
+            #expect(report.r3 == 75)
+            withExtendedLifetime(context) {}
+        }
+    }
 }

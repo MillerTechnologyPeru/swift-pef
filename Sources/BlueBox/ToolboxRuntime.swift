@@ -71,6 +71,10 @@ struct ToolboxRuntime {
               symbol.symbolClass == .tVector || symbol.symbolClass == .code || symbol.symbolClass == .glue else {
             return false
         }
+        if GraphiteClockImports.dispatch(symbol, frame: &frame, ticks: ticks) {
+            handledImportCount += 1
+            return true
+        }
         switch symbol.symbol {
         case "FindSymbol", "CountSymbols":
             guard let readGuest, let writeGuest else { return false }
@@ -435,12 +439,6 @@ struct ToolboxRuntime {
             quickDraw.currentPort = nil
             quickDraw.currentDevice = quickDraw.mainDevice
             quickDraw.random = QuickDrawRandom(seed: 1)
-        case "TickCount":
-            frame.returnGPR = ticks()
-        case "GetDblTime":
-            frame.returnGPR = SystemClock.doubleClickTicks
-        case "GetCaretTime":
-            frame.returnGPR = SystemClock.caretBlinkTicks
         case "InitCursor":
             quickDraw.cursor.initialize()
         case "HideCursor":

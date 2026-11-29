@@ -25,6 +25,7 @@ import PackageDescription
 // The interpreted execution backend is excluded when targeting 32-bit PowerPC.
 // Native section mapping tests cover writable preparation, alignment, and executable sealing.
 // Native image preparation owns actual PPC32 mappings and relocated import vectors, with synthetic PEF tests.
+// Native import dispatch requests a normal host return for unsupported calls.
 // PEFKit is Foundation-free. CResourceIO isolates platform xattr calls from the format parsers.
 // Embedded Swift is not enabled or validated yet; it also needs BinaryParsingEmbedded.
 

@@ -88,6 +88,13 @@ Requests outside an active native call on the current thread are rejected.
 frames to its callback. An unsupported import requests this stop and records its index.
 It adds no Toolbox implementation and does not yet connect BlueBoxRunner to native execution.
 
+The image-based backend overload resolves dispatcher indices to `GuestImport` records and
+provides a `NativeGuestMemory` adapter. The adapter retains the image, validates complete
+read/write ranges, rejects overlapping registrations, and enforces code/constant/vector
+write protection before copying any bytes. Additional owner-managed mappings remain borrowed.
+These checks protect host dispatch callbacks; native guest instructions still access process
+memory directly. No Toolbox behavior is added by either adapter.
+
 Dispatchers must return normally. Exceptions/unwinding across the boundary, longjmp,
 signal-handler entry, thread migration, or invoking an import thunk outside an active
 mora_call are unsupported. Native execution uses the calling thread's stack and provides

@@ -3,6 +3,7 @@ struct NativeMemoryRegion {
     let address: UInt32
     let bytes: UnsafeMutableRawBufferPointer
     let writable: Bool
+    var executable: Bool = false
 }
 
 /// Checked memory callbacks for native dispatch. Guest CPU accesses are not contained.
@@ -32,6 +33,10 @@ final class NativeGuestMemory {
         guard let region = region(containing: address, count: count) else { return nil }
         let offset = Int(address - region.address)
         return Array(region.bytes[offset..<(offset + count)])
+    }
+
+    func containsExecutableCode(at address: UInt32) -> Bool {
+        address & 3 == 0 && region(containing: address, count: 4)?.executable == true
     }
 
     /// Validates the whole write before copying any bytes; read-only mappings stay unchanged.

@@ -1,6 +1,7 @@
 import Foundation
 import PEFKit
 import Graphite
+import CMORA
 #if canImport(Glibc)
 import Glibc
 #elseif canImport(Darwin)
@@ -48,6 +49,35 @@ do {
     let application = try BlueBoxApplication.load(path: path)
     let file = GuestFile(name: FileNames.specName(URL(fileURLWithPath: path).lastPathComponent, id: 16),
                          dataFork: Array(application.dataFork), resourceFork: application.resourceFork ?? [])
+    #if arch(powerpc)
+    guard !arguments.contains("--max-instructions") else {
+        throw BlueBoxError.invalidArguments("Native PPC32 execution does not support instruction limits")
+    }
+    guard framebufferPath == nil else {
+        throw BlueBoxError.invalidArguments("Native PPC32 execution does not yet support framebuffer capture")
+    }
+    var unsupported: GuestImport?
+    var handled: UInt64 = 0
+    let report = try application.dataFork.withUnsafeBytes { bytes in
+        try NativePEFRunner.run(bytes: bytes, application: file, entry: entry) { imported, frame, _ in
+            guard GraphiteClockImports.dispatch(imported, frame: &frame) else {
+                unsupported = imported
+                return false
+            }
+            handled += 1
+            return true
+        }
+    }
+    print("Native \(report.entry.rawValue): r3=\(report.r3), f1=\(report.f1)")
+    if let error = report.initializationError {
+        print("Fragment initialization failed with OSErr \(error)")
+    }
+    if let unsupported {
+        print("Unsupported import \(unsupported.library):\(unsupported.symbol)")
+    }
+    print("Serviced \(handled) Graphite imports")
+    exit(report.call.status == MORA_STATUS_SUCCESS && report.initializationError == nil ? 0 : 1)
+    #else
     let report = try application.dataFork.withUnsafeBytes { bytes in
         try BlueBoxRunner.run(bytes: bytes, resourceFork: application.resourceFork,
                              captureFramebuffer: framebufferPath != nil,
@@ -66,6 +96,7 @@ do {
     case .instructionLimit: exit(124)
     default: exit(1)
     }
+    #endif
 } catch {
     FileHandle.standardError.write(Data("bluebox: \(error)\n".utf8))
     exit(2)

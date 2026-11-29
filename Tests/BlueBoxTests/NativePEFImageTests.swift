@@ -118,6 +118,17 @@ private let nativeImageDispatch: MORADispatchFunction = { symbol, frame, context
             }
             #expect(named.status == MORA_STATUS_SUCCESS)
             #expect(frame.returnGPR == 64)
+            let memory = try image.memoryAccess()
+            let callback = try NativePPCBackend.callVector(at: try #require(image.entries.main),
+                arguments: [1, 2, 3], frame: &frame, in: memory) { index, frame in
+                #expect(index == 0)
+                let arguments = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
+                #expect(arguments == [1, 2, 3])
+                frame.returnGPR = 83
+                return true
+            }
+            #expect(callback.status == MORA_STATUS_SUCCESS)
+            #expect(frame.returnGPR == 83)
             withExtendedLifetime(image) {}
         }
     }

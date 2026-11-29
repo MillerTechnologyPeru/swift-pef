@@ -132,6 +132,17 @@ final class NativePEFImage {
         return try transitionVector(at: address)
     }
 
+    /// Additional regions (such as owner-supplied data imports) remain borrowed from their owner.
+    func memoryAccess(additionalRegions: [NativeMemoryRegion] = []) throws -> NativeGuestMemory {
+        let mapped = (sections + [vectors]).filter { $0.length > 0 }.map { section in
+            NativeMemoryRegion(address: section.address,
+                               bytes: UnsafeMutableRawBufferPointer(start: section.mapping.baseAddress,
+                                                                    count: section.length),
+                               writable: section.mapping.kind != .code && section.mapping.kind != .constant)
+        }
+        return try NativeGuestMemory(regions: mapped + additionalRegions, retaining: self)
+    }
+
     private func transitionVector(at address: UInt32) throws -> MORATVector {
         guard address & 3 == 0,
               let section = sections.first(where: { $0.contains(address, count: 8) }) else {

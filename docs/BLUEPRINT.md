@@ -53,7 +53,7 @@ Validation includes synthetic format fixtures, native macOS xattr tests, and 30 
 cases: preparation/export lookup/entry-vector relocation for 15 PowerPC PEF payloads and resource
 parsing for their 15 AppleDouble sidecars. Payloads include MacGzip 1.1.3, MacZip 1.06, BBEdit Lite's
 Classic and Carbon variants, and eleven BBEdit plug-ins. On the current arm64 macOS host,
-255 tests pass and six native PPC32 tests are skipped.
+256 tests pass and seven native PPC32 tests are skipped.
 Real-file tests use placeholder import addresses and never execute guest code. They use
 `.build/fixtures` by default, allow `PEF_FIXTURES_DIR` to override the directory, and are disabled
 when `manifest.json` is absent. Download provenance and hashes remain in the local manifest.

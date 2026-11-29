@@ -53,6 +53,23 @@ mora_test_import:
     blr
     .size mora_test_import,.-mora_test_import
 
+    .globl mora_test_code_import
+    .type mora_test_code_import,@function
+mora_test_code_import:
+    mflr 0
+    stw 0,8(1)
+    stwu 1,-64(1)
+    lwz 12,0(2)
+    mtctr 12
+    bctrl
+    lwz 11,4(2) /* Requires the raw stub to restore our TOC. */
+    add 3,3,11
+    addi 1,1,64
+    lwz 0,8(1)
+    mtlr 0
+    blr
+    .size mora_test_code_import,.-mora_test_code_import
+
     .globl mora_test_stopping_import
     .type mora_test_stopping_import,@function
 mora_test_stopping_import:

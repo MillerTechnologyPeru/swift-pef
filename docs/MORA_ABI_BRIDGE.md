@@ -115,6 +115,14 @@ write protection before copying any bytes. Additional owner-managed mappings rem
 These checks protect host dispatch callbacks; native guest instructions still access process
 memory directly. No Toolbox behavior is added by either adapter.
 
+`NativePPCBackend.callVector` invokes callbacks through the same nested native bridge. It
+resolves a direct TVector or the supported version-seven absolute PowerPC RoutineDescriptor,
+checks an optional expected ProcInfo value, validates the complete vector and executable code
+range, and marshals up to eight integer register arguments. It uses the calling thread's
+stack; separate callback stacks and stack-passed arguments remain unsupported. The memory
+owner must register actual native addresses and retain borrowed mappings throughout the call.
+Automatic AppleEvent callback delivery is not yet connected to the native CLI.
+
 Dispatchers must return normally. Exceptions/unwinding across the boundary, longjmp,
 signal-handler entry, thread migration, or invoking an import thunk outside an active
 mora_call are unsupported. Native execution uses the calling thread's stack and provides

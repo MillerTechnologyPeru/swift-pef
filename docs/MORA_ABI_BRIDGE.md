@@ -30,10 +30,18 @@ in r3. A nonzero signed 16-bit initialization result or a stopped/failed native 
 main from running. Explicit init/term entries run once; termination is not automatic. The
 owner supplies imported API behavior and any additional borrowed data mappings.
 
-This is a separate native fragment runner, not yet the CLI's BlueBoxRunner path. Connecting
-that path still requires Graphite-owned import dispatch, guest callbacks, and application
-runtime memory. Graphite's inspected checkout has no general Classic import dispatcher;
-the native runner deliberately accepts one from its owner instead of adding Toolbox behavior.
+The CLI selects this runner on PPC32 and the bounded interpreter elsewhere. The initial
+native CLI dispatcher handles only TickCount, GetDblTime, and GetCaretTime through the same
+Graphite clock adapter used by interpreted execution. Other callable imports stop at the
+native boundary; required data imports fail preparation. Broader application support still
+requires Graphite-owned services, guest callbacks, and application runtime memory.
+
+Native CLI calls have no instruction budget or fault containment. Explicit
+`--max-instructions` and `--framebuffer` options are rejected on PPC32. Resource/UI runtime
+integration is pending. The complete Swift PPC32 CLI path is not yet execution-validated.
+Graphite master was updated locally to `4a900c3e145462915f36562b8eca013a3513e40e` for this
+integration; it has no general Classic import dispatcher. The fragment runner also accepts
+an owner-supplied dispatcher without adding Toolbox behavior to the execution layer.
 
 The C entry point is:
 
@@ -97,7 +105,8 @@ Requests outside an active native call on the current thread are rejected.
 
 `NativePPCBackend` owns a synchronous Swift dispatcher context and transports invocation
 frames to its callback. An unsupported import requests this stop and records its index.
-It adds no Toolbox implementation and does not yet connect BlueBoxRunner to native execution.
+It adds no Toolbox implementation. The CLI's PPC32 path uses this backend through NativePEFRunner;
+BlueBoxRunner's bounded API remains reserved for interpreted execution.
 
 The image-based backend overload resolves dispatcher indices to `GuestImport` records and
 provides a `NativeGuestMemory` adapter. The adapter retains the image, validates complete

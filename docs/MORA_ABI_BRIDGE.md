@@ -59,9 +59,11 @@ actual structure offsets and size, including native context offsets on PPC32. Sw
 also check the imported layout. Host calls populate callerSP with the actual guest call
 frame; import calls capture the guest caller's stack pointer.
 
-The host-to-guest trampoline allocates a 16-byte-aligned, 256-byte stack frame. It reserves
-the MORA linkage and homes for the captured register arguments, preserves host r2/r13/r31,
-and saves f9–f13, which are volatile under MORA but nonvolatile under Linux SysV. It loads
+The host-to-guest trampoline allocates a 16-byte-aligned, 448-byte stack frame. It reserves
+the MORA linkage and homes for the captured register arguments, preserves host r2/r13,
+r14–r31, condition registers, and f9–f31. f9–f13 are volatile under MORA but nonvolatile
+under Linux SysV. Saving the other nonvolatile registers also permits a stopped import
+to bypass guest epilogues. It loads
 the target code/TOC, argument registers, and captures integer and floating-point results.
 
 The import trampoline captures guest arguments before restoring host r2/r13 from the active
@@ -75,6 +77,16 @@ Native entries are serialized with a pthread mutex. A thread-local entry depth p
 same-thread nested calls without reacquiring the mutex; stacked entry contexts restore the
 outer dispatcher and host registers on return. This is an initial serialization strategy,
 not concurrent execution of multiple guests.
+
+A dispatcher can call `mora_request_stop()` and return normally. The import trampoline
+then restores the innermost entry's host stack and registers without resuming guest code;
+`mora_call` returns `MORA_STATUS_STOPPED` with the dispatcher's result registers. A nested
+stop does not stop its outer entry. This is not asynchronous cancellation or unwinding.
+Requests outside an active native call on the current thread are rejected.
+
+`NativePPCBackend` owns a synchronous Swift dispatcher context and transports invocation
+frames to its callback. An unsupported import requests this stop and records its index.
+It adds no Toolbox implementation and does not yet connect BlueBoxRunner to native execution.
 
 Dispatchers must return normally. Exceptions/unwinding across the boundary, longjmp,
 signal-handler entry, thread migration, or invoking an import thunk outside an active
@@ -98,6 +110,8 @@ Linux PPC32. A standalone PIE test executable loads the bridge as a shared libra
 passes under QEMU user-mode emulation. It checks all register arguments, TOC access,
 integer/floating-point results, import symbols/context, repeated same-thread nested entry,
 and explicit f9–f13 sentinels across a guest that clobbers those registers.
+Stopped-import fixtures dirty nonvolatile guest state and trap if execution resumes;
+the harness verifies f9–f31 and r14 preservation, subsequent calls, and nested stop isolation.
 The harness also executes an anonymous mapping, rewrites its instructions while writable,
 and republishes it as read/execute through the instruction-cache helper.
 

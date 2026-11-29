@@ -10,8 +10,19 @@ Toolbox behavior belongs in Graphite; this layer only transports ABI state and d
 `MappedPEFSection` now reserves writable, page-rounded memory with checked power-of-two
 alignment for unpacking and relocation. `sealExecutable()` flushes the instruction cache,
 changes the section to read/execute, and reports protection failures. The original mapping
-and its alignment padding are released together. The mapper is not yet wired into a native
-PEF image loader; writable executable-data sections still need a separate policy.
+and its alignment padding are released together.
+
+`NativePEFImage` owns section mappings and a read-only synthetic import-vector table on
+Linux PPC32. It passes actual pointer addresses to PEFKit for unpacking and relocation,
+validates every declared entry TVector and its code target, then seals code and constants.
+Transition-vector imports carry the CMORA thunk address and the image's dispatcher index.
+Data/TOC imports require an explicit owner-provided resolver. Missing required imports fail;
+missing weak imports resolve to zero. Raw code/glue imports and writable executable-data
+sections are not supported. The image must remain alive throughout calls using its vectors.
+
+The image preparer does not yet replace BlueBoxRunner's native-unavailable path. Native
+Toolbox dispatch, launch context, callback integration, and unsupported-import handling
+must be connected before applications can run through that path.
 
 The C entry point is:
 
@@ -76,9 +87,11 @@ not infer argument types or rearrange arbitrary C/MORA signatures automatically.
 
 ## Validation
 
-The current arm64 macOS Xcode build succeeds: 239 tests pass and two native-only tests are
-skipped. Those tests contain MORA assembly fixtures for all captured GPR/FPR arguments,
-TOC access, return registers, and native import dispatch with an opaque context.
+The host suite checks section mapping, fixture parsing/relocation, and rejection of native
+preparation on unsupported hosts. Native-only Swift tests cover register calls, opaque
+import contexts, synthetic PEF image execution, and rejection of invalid entry vectors and
+missing data imports; they require a working Swift Linux PPC32 environment and are skipped
+on arm64 macOS. The complete Swift native image preparation path has not run under QEMU.
 
 The bridge and Linux-only C implementation also cross-build with GCC 12 for big-endian
 Linux PPC32. A standalone PIE test executable loads the bridge as a shared library and

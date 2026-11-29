@@ -31,7 +31,8 @@ typedef enum MORAStatus {
     MORA_STATUS_SUCCESS = 0,
     MORA_STATUS_UNAVAILABLE = 1,
     MORA_STATUS_INVALID_ARGUMENT = 2,
-    MORA_STATUS_HOST_ERROR = 3
+    MORA_STATUS_HOST_ERROR = 3,
+    MORA_STATUS_STOPPED = 4
 } MORAStatus;
 
 /// Nonzero only on big-endian Linux PPC32. Returns zero on all other targets.
@@ -39,6 +40,11 @@ uintptr_t mora_import_thunk_address(void);
 
 /// Publish newly written instructions before executing them. Does not change page permissions.
 void mora_flush_instruction_cache(void *address, size_t byteCount);
+
+/// Request return from the innermost active native call after its dispatcher returns.
+/// No guest instructions after that import execute. The dispatcher must still return normally.
+/// Returns INVALID_ARGUMENT outside a native call on the current thread, UNAVAILABLE elsewhere.
+MORAStatus mora_request_stop(void);
 
 /// Invoke register-only MORA arguments on the calling thread's stack.
 /// Native entries are serialized; same-thread nested callbacks are supported.

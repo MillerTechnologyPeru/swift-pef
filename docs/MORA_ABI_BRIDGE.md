@@ -17,8 +17,11 @@ Linux PPC32. It passes actual pointer addresses to PEFKit for unpacking and relo
 validates every declared entry TVector and its code target, then seals code and constants.
 Transition-vector imports carry the CMORA thunk address and the image's dispatcher index.
 Data/TOC imports require an explicit owner-provided resolver. Missing required imports fail;
-missing weak imports resolve to zero. Raw code/glue imports and writable executable-data
-sections are not supported. The image must remain alive throughout calls using its vectors.
+missing weak imports resolve to zero. Raw code/glue imports use dedicated 64-byte PPC32
+forwarding stubs which preserve guest r2/LR and enter the same symbol-index dispatcher.
+Stub mappings are writable during preparation, then cache-synchronized and sealed read/execute.
+Writable executable-data sections remain unsupported. The image must remain alive throughout
+calls using its vectors or code stubs.
 
 `NativeLaunchContext` owns the CFM InitBlock, fragment name/FSSpec storage, and an in-memory
 container copy when no application file is supplied. All embedded pointers use actual native
@@ -147,6 +150,9 @@ integer/floating-point results, import symbols/context, repeated same-thread nes
 and explicit f9–f13 sentinels across a guest that clobbers those registers.
 Stopped-import fixtures dirty nonvolatile guest state and trap if execution resumes;
 the harness verifies f9–f31 and r14 preservation, subsequent calls, and nested stop isolation.
+Raw import fixtures verify return registers, restoration of the caller's TOC, and stopped
+dispatch through generated executable stubs. Swift native-image code/glue tests remain
+PPC32-only; host interpreter tests verify all three callable import fixture layouts.
 The harness also executes an anonymous mapping, rewrites its instructions while writable,
 and republishes it as read/execute through the instruction-cache helper.
 

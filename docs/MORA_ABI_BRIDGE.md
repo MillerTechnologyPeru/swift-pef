@@ -20,9 +20,20 @@ Data/TOC imports require an explicit owner-provided resolver. Missing required i
 missing weak imports resolve to zero. Raw code/glue imports and writable executable-data
 sections are not supported. The image must remain alive throughout calls using its vectors.
 
-The image preparer does not yet replace BlueBoxRunner's native-unavailable path. Native
-Toolbox dispatch, launch context, callback integration, and unsupported-import handling
-must be connected before applications can run through that path.
+`NativeLaunchContext` owns the CFM InitBlock, fragment name/FSSpec storage, and an in-memory
+container copy when no application file is supplied. All embedded pointers use actual native
+mapping addresses. These read-only mappings remain alive throughout native fragment execution.
+
+`NativePEFRunner.run` prepares the image and launch context, validates the requested entry,
+then runs initialization before main in the same image. Initializers receive the InitBlock
+in r3. A nonzero signed 16-bit initialization result or a stopped/failed native call prevents
+main from running. Explicit init/term entries run once; termination is not automatic. The
+owner supplies imported API behavior and any additional borrowed data mappings.
+
+This is a separate native fragment runner, not yet the CLI's BlueBoxRunner path. Connecting
+that path still requires Graphite-owned import dispatch, guest callbacks, and application
+runtime memory. Graphite's inspected checkout has no general Classic import dispatcher;
+the native runner deliberately accepts one from its owner instead of adding Toolbox behavior.
 
 The C entry point is:
 

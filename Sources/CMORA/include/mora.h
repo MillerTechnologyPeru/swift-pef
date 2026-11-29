@@ -46,6 +46,12 @@ void mora_flush_instruction_cache(void *address, size_t byteCount);
 /// Returns INVALID_ARGUMENT outside a native call on the current thread, UNAVAILABLE elsewhere.
 MORAStatus mora_request_stop(void);
 
+#define MORA_IMPORT_STUB_SIZE 64
+/// Encode a big-endian raw-code import stub. The caller publishes/seals it after writing.
+/// The stub preserves guest r2 and LR while forwarding to the import thunk with symbolIndex.
+MORAStatus mora_write_import_stub(void *destination, size_t byteCount,
+                                  uint32_t thunkAddress, uint32_t symbolIndex);
+
 /// Invoke register-only MORA arguments on the calling thread's stack.
 /// Native entries are serialized; same-thread nested callbacks are supported.
 /// The dispatcher must return normally: no unwinding, longjmp, or signal-handler entry.

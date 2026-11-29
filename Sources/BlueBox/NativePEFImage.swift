@@ -28,12 +28,13 @@ final class NativePEFImage {
 
     private let sections: [Section]
     private let vectors: Section
+    private let importCode: Section
     let entries: PEFEntryPoints
     let imports: [GuestImport]
 
     /// Data/TOC imports must be supplied by their owner. Required unsupported imports fail
-    /// through PEFKit; missing weak imports resolve to zero. Raw code/glue imports need
-    /// dedicated stubs and are deliberately not represented by transition vectors.
+    /// through PEFKit; missing weak imports resolve to zero. Raw code/glue imports use
+    /// executable stubs, while TVector imports use read-only transition records.
     init(bytes: UnsafeRawBufferPointer,
          resolveData: (GuestImport) -> UInt32? = { _ in nil }) throws {
         guard UInt.bitWidth == 32, mora_import_thunk_address() != 0 else {
@@ -56,10 +57,12 @@ final class NativePEFImage {
             sections.append(try Section(length: length, kind: section.kind, alignment: alignment))
         }
         let count = UInt64(loader.info.totalImportedSymbolCount)
-        guard let vectorLength = Int(exactly: count * 8) else {
+        guard let vectorLength = Int(exactly: count * 8),
+              let codeLength = Int(exactly: count * UInt64(MORA_IMPORT_STUB_SIZE)) else {
             throw BlueBoxError.guestLayoutTooLarge
         }
         let vectors = try Section(length: vectorLength, kind: .constant, alignment: 8)
+        let importCode = try Section(length: codeLength, kind: .code, alignment: 16)
         var addresses = [UInt32](repeating: 0, count: Int(count))
         var imports: [GuestImport] = []
         var libraryNames: [UInt32: String] = [:]
@@ -85,7 +88,14 @@ final class NativePEFImage {
                 case .data, .toc:
                     return resolveData(imported)
                 case .code, .glue:
-                    return nil
+                    let index = UInt32(imports.count)
+                    let offset = Int(index) * Int(MORA_IMPORT_STUB_SIZE)
+                    guard mora_write_import_stub(importCode.mapping.baseAddress + offset,
+                        Int(MORA_IMPORT_STUB_SIZE), UInt32(mora_import_thunk_address()), index) == MORA_STATUS_SUCCESS else {
+                        throw .invalidSectionLayout
+                    }
+                    imports.append(imported)
+                    return importCode.address + UInt32(offset)
                 }
             })
         }
@@ -105,6 +115,7 @@ final class NativePEFImage {
         }
         self.sections = sections
         self.vectors = vectors
+        self.importCode = importCode
         self.entries = entries
         self.imports = imports
         // Validate every declared entry before making any section executable.
@@ -119,6 +130,7 @@ final class NativePEFImage {
             }
         }
         try vectors.mapping.sealReadOnly()
+        try importCode.mapping.sealExecutable()
     }
 
     func transitionVector(for entry: BlueBoxEntry) throws -> MORATVector {
@@ -134,7 +146,7 @@ final class NativePEFImage {
 
     /// Additional regions (such as owner-supplied data imports) remain borrowed from their owner.
     func memoryAccess(additionalRegions: [NativeMemoryRegion] = []) throws -> NativeGuestMemory {
-        let mapped = (sections + [vectors]).filter { $0.length > 0 }.map { section in
+        let mapped = (sections + [vectors, importCode]).filter { $0.length > 0 }.map { section in
             NativeMemoryRegion(address: section.address,
                                bytes: UnsafeMutableRawBufferPointer(start: section.mapping.baseAddress,
                                                                     count: section.length),

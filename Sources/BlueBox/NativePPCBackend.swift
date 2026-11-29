@@ -31,6 +31,19 @@ private let nativeImportDispatch: MORADispatchFunction = { index, frame, opaque 
 }
 
 enum NativePPCBackend {
+    /// Resolves image imports and retains their mappings while the owner dispatches API calls.
+    static func call(image: NativePEFImage, entry: BlueBoxEntry, frame: inout MORAInvocationFrame,
+                     additionalRegions: [NativeMemoryRegion] = [],
+                     dispatchImport: @escaping (GuestImport, inout MORAInvocationFrame, NativeGuestMemory) -> Bool
+    ) throws -> NativePPCResult {
+        let vector = try image.transitionVector(for: entry)
+        let memory = try image.memoryAccess(additionalRegions: additionalRegions)
+        return call(vector: vector, frame: &frame) { index, frame in
+            guard UInt64(index) < UInt64(image.imports.count) else { return false }
+            return dispatchImport(image.imports[Int(index)], &frame, memory)
+        }
+    }
+
     /// The image and all memory referenced by arguments must outlive this synchronous call.
     /// Native execution has no instruction budget or memory-fault containment.
     static func call(vector: MORATVector, frame: inout MORAInvocationFrame,

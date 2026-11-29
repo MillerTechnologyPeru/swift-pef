@@ -13,6 +13,19 @@ private let bridgeTestDispatch: MORADispatchFunction = { symbol, frame, context 
 }
 
 @Suite struct MORABridgeTests {
+    @Test func rawImportStubEncodesHighAndLowImmediateWords() {
+        var words = [UInt32](repeating: 0, count: 16)
+        words.withUnsafeMutableBytes { bytes in
+            #expect(mora_write_import_stub(bytes.baseAddress, bytes.count, 0x89abcdef & ~3, 0xfedcba98) == MORA_STATUS_SUCCESS)
+            let encoded = bytes.bindMemory(to: UInt32.self).map { UInt32(bigEndian: $0) }
+            #expect(Array(encoded[4...7]) == [0x3c40fedc, 0x6042ba98, 0x3d8089ab, 0x618ccdec])
+            #expect(encoded[10] == 0x80410014)
+            #expect(encoded[14] == 0x4e800020)
+            #expect(mora_write_import_stub(bytes.baseAddress, 63, 0x10000, 0) == MORA_STATUS_INVALID_ARGUMENT)
+            #expect(mora_write_import_stub(bytes.baseAddress, bytes.count, 3, 0) == MORA_STATUS_INVALID_ARGUMENT)
+        }
+    }
+
     @Test func invocationLayoutMatchesAssemblyContract() {
         #expect(MemoryLayout<MORAInvocationFrame>.size == 160)
         #expect(MemoryLayout<MORAInvocationFrame>.offset(of: \.fpr) == 32)

@@ -6,6 +6,7 @@
 
 extern void mora_test_leaf(void);
 extern void mora_test_import(void);
+extern void mora_test_stopping_import(void);
 extern MORAStatus check_preserved_fprs(const MORATVector *, MORAInvocationFrame *,
                                        MORADispatchFunction, void *, double *,
                                        MORAStatus (*)(const MORATVector *, MORAInvocationFrame *,
@@ -37,15 +38,32 @@ static void dispatch(uint32_t symbol, MORAInvocationFrame *frame, void *opaque) 
     frame->returnFPR = 2.5;
 }
 
+static void stop_dispatch(uint32_t symbol, MORAInvocationFrame *frame, void *opaque) {
+    (void)opaque;
+    assert(symbol == 37);
+    frame->returnGPR = 321;
+    frame->returnFPR = 1.25;
+    assert(mora_request_stop() == MORA_STATUS_SUCCESS);
+}
+
+static void nested_stop_dispatch(uint32_t symbol, MORAInvocationFrame *frame, void *opaque) {
+    assert(symbol == 37);
+    MORAInvocationFrame nested = {0};
+    assert(mora_call(opaque, &nested, stop_dispatch, NULL) == MORA_STATUS_STOPPED);
+    assert(nested.returnGPR == 321);
+    frame->returnGPR = 77;
+}
+
 int main(void) {
     uint32_t toc = 7;
     MORATVector leaf = {(uintptr_t)mora_test_leaf, (uintptr_t)&toc};
     MORAInvocationFrame frame = {0};
     for (unsigned i = 0; i < 8; ++i) { frame.gpr[i] = i + 1; }
     for (unsigned i = 0; i < 13; ++i) { frame.fpr[i] = i + 1; }
-    double sentinels[5] = {109, 110, 111, 112, 113};
+    double sentinels[23];
+    for (unsigned i = 0; i < 23; ++i) { sentinels[i] = 109 + i; }
     assert(check_preserved_fprs(&leaf, &frame, dispatch, NULL, sentinels, mora_call) == MORA_STATUS_SUCCESS);
-    for (unsigned i = 0; i < 5; ++i) { assert(sentinels[i] == 109 + i); }
+    for (unsigned i = 0; i < 23; ++i) { assert(sentinels[i] == 109 + i); }
     assert(frame.returnGPR == 43);
     assert(frame.returnGPR2 == (43 ^ 0x1234));
     assert(frame.returnFPR == 91);
@@ -63,6 +81,18 @@ int main(void) {
         assert(frame.returnFPR == 2.5);
     }
     assert(context.calls == 4);
+    assert(mora_request_stop() == MORA_STATUS_INVALID_ARGUMENT);
+    MORATVector stopping = {(uintptr_t)mora_test_stopping_import, (uintptr_t)&imported};
+    assert(check_preserved_fprs(&stopping, &frame, stop_dispatch, NULL, sentinels,
+                                mora_call) == MORA_STATUS_STOPPED);
+    for (unsigned i = 0; i < 23; ++i) { assert(sentinels[i] == 109 + i); }
+    assert(frame.returnGPR == 321);
+    assert(frame.returnFPR == 1.25);
+    assert(mora_request_stop() == MORA_STATUS_INVALID_ARGUMENT);
+    assert(mora_call(&context.vector, &frame, dispatch, &context) == MORA_STATUS_SUCCESS);
+    assert(mora_call(&context.vector, &frame, nested_stop_dispatch, &stopping) == MORA_STATUS_SUCCESS);
+    assert(frame.returnGPR == 77);
+    puts("PPC32 stopped import: host return and f9-f31 preservation passed");
     // Execute freshly mapped instructions, then rewrite and publish them again.
     const size_t pageSize = (size_t)sysconf(_SC_PAGESIZE);
     uint32_t *code = mmap(NULL, pageSize, PROT_READ | PROT_WRITE,

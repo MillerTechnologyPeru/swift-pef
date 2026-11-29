@@ -7,6 +7,7 @@
 extern void mora_test_leaf(void);
 extern void mora_test_import(void);
 extern void mora_test_stopping_import(void);
+extern void mora_test_code_import(void);
 extern MORAStatus check_preserved_fprs(const MORATVector *, MORAInvocationFrame *,
                                        MORADispatchFunction, void *, double *,
                                        MORAStatus (*)(const MORATVector *, MORAInvocationFrame *,
@@ -109,6 +110,22 @@ int main(void) {
         assert(frame.returnGPR == result);
     }
     assert(munmap(code, pageSize) == 0);
+    code = mmap(NULL, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    assert(code != MAP_FAILED);
+    assert(mora_write_import_stub(code, pageSize, mora_import_thunk_address(), 37) == MORA_STATUS_SUCCESS);
+    mora_flush_instruction_cache(code, MORA_IMPORT_STUB_SIZE);
+    assert(mprotect(code, pageSize, PROT_READ | PROT_EXEC) == 0);
+    uint32_t rawTOC[2] = {(uintptr_t)code, 7};
+    MORATVector rawImport = {(uintptr_t)mora_test_code_import, (uintptr_t)rawTOC};
+    frame.gpr[0] = 5;
+    assert(mora_call(&rawImport, &frame, dispatch, &context) == MORA_STATUS_SUCCESS);
+    assert(frame.returnGPR == 49);
+    assert(frame.returnGPR2 == 99);
+    assert(frame.returnFPR == 2.5);
+    assert(mora_call(&rawImport, &frame, stop_dispatch, NULL) == MORA_STATUS_STOPPED);
+    assert(frame.returnGPR == 321); /* No guest TOC addition after the stop. */
+    assert(munmap(code, pageSize) == 0);
+    puts("PPC32 raw import: dispatch, guest TOC restoration, and stop passed");
     puts("PPC32 mapped code: writable preparation, executable sealing, and republishing passed");
     puts("PPC32 bridge: register arguments, TOC, returns, imports, nested entry, and f9-f13 preservation passed");
     return 0;

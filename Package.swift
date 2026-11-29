@@ -24,6 +24,7 @@ import PackageDescription
 // Tested CFM symbol lookup exposes the prepared application's relocated export metadata.
 // The interpreted execution backend is excluded when targeting 32-bit PowerPC.
 // Native section mapping tests cover writable preparation, alignment, and executable sealing.
+// Native image preparation owns actual PPC32 mappings and relocated import vectors, with synthetic PEF tests.
 // PEFKit is Foundation-free. CResourceIO isolates platform xattr calls from the format parsers.
 // Embedded Swift is not enabled or validated yet; it also needs BinaryParsingEmbedded.
 

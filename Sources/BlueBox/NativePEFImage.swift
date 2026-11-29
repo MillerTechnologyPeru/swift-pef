@@ -138,7 +138,8 @@ final class NativePEFImage {
             NativeMemoryRegion(address: section.address,
                                bytes: UnsafeMutableRawBufferPointer(start: section.mapping.baseAddress,
                                                                     count: section.length),
-                               writable: section.mapping.kind != .code && section.mapping.kind != .constant)
+                               writable: section.mapping.kind != .code && section.mapping.kind != .constant,
+                               executable: section.mapping.kind == .code)
         }
         return try NativeGuestMemory(regions: mapped + additionalRegions, retaining: self)
     }

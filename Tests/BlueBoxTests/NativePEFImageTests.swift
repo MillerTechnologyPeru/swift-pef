@@ -10,8 +10,10 @@ private func nativeWord(_ value: UInt32) -> [UInt8] {
 
 /// Code calls a TVector in r2; data contains the relocated main TVector.
 private func nativeImageFixture(symbolClass: UInt8 = 2, invalidCode: Bool = false) -> [UInt8] {
-    let code: [UInt32] = [0x7c0802a6, 0x90010008, 0x9421ffc0, 0x90410014,
-                          0x81820000, 0x80420004, 0x7d8903a6, 0x4e800421,
+    let loadTarget: [UInt32] = symbolClass == 0 || symbolClass == 4
+        ? [0x7c4c1378] : [0x81820000, 0x80420004]
+    let code: [UInt32] = [0x7c0802a6, 0x90010008, 0x9421ffc0, 0x90410014]
+        + loadTarget + [0x7d8903a6, 0x4e800421,
                           0x80410014, 0x38210040, 0x80010008, 0x7c0803a6, 0x4e800020]
     var loader = [UInt32(1), 0, .max, 0, .max, 0, 1, 1, 1, 96, 100, 108, 0, 0].flatMap(nativeWord)
     loader += [UInt32(0), 0, 0, 1, 0, 0].flatMap(nativeWord) // imported library
@@ -43,6 +45,19 @@ private let nativeImageDispatch: MORADispatchFunction = { symbol, frame, context
 }
 
 @Suite struct NativePEFImageTests {
+    @Test(.enabled(if: mora_import_thunk_address() != 0)) func rawCodeAndGlueImportsReachDispatcher() throws {
+        for symbolClass: UInt8 in [0, 4] {
+            try nativeImageFixture(symbolClass: symbolClass).withUnsafeBytes { bytes in
+                let report = try NativePEFRunner.run(bytes: bytes) { imported, frame, _ in
+                    #expect(imported.symbolClass.rawValue == symbolClass)
+                    frame.returnGPR = 91
+                    return true
+                }
+                #expect(report.call.status == MORA_STATUS_SUCCESS)
+                #expect(report.r3 == 91)
+            }
+        }
+    }
     @Test func fixtureHasValidLoaderAndRelocationLayout() throws {
         try nativeImageFixture().withUnsafeBytes { bytes in
             let container = try PEFContainer(bytes: bytes)
@@ -58,11 +73,13 @@ private let nativeImageDispatch: MORADispatchFunction = { symbol, frame, context
 
     #if !arch(powerpc)
     @Test func fixtureRelocationsReachImportInInterpreter() throws {
-        try nativeImageFixture().withUnsafeBytes { bytes in
-            let report = try BlueBoxRunner.run(bytes: bytes, maxInstructions: 100)
-            #expect(report.execution.stop == .unsupportedImport(0))
-            #expect(report.imports.count == 1)
-            #expect(report.imports[0].symbol == "foo")
+        for symbolClass: UInt8 in [0, 2, 4] {
+            try nativeImageFixture(symbolClass: symbolClass).withUnsafeBytes { bytes in
+                let report = try BlueBoxRunner.run(bytes: bytes, maxInstructions: 100)
+                #expect(report.execution.stop == .unsupportedImport(0))
+                #expect(report.imports.count == 1)
+                #expect(report.imports[0].symbol == "foo")
+            }
         }
     }
     #endif

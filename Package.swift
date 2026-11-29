@@ -30,6 +30,7 @@ import PackageDescription
 // Native launch owns CFM context storage; lifecycle tests verify initialization before main.
 // Native and interpreted clock imports marshal to the same Graphite services (validated at 4a900c3).
 // Native callbacks validate TVectors and supported Mixed Mode descriptors before entry.
+// Native code/glue imports use sealed PPC32 forwarding stubs that preserve guest TOC state.
 // PEFKit is Foundation-free. CResourceIO isolates platform xattr calls from the format parsers.
 // Embedded Swift is not enabled or validated yet; it also needs BinaryParsingEmbedded.
 

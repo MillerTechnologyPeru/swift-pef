@@ -78,6 +78,39 @@ private let nativeImageDispatch: MORADispatchFunction = { symbol, frame, context
         }
     }
 
+    @Test(.enabled(if: mora_import_thunk_address() == 0)) func nativeBackendDoesNotDispatchOnUnsupportedHosts() {
+        var frame = MORAInvocationFrame()
+        var dispatched = false
+        let result = NativePPCBackend.call(vector: MORATVector(codeAddress: 0x10000, tocAddress: 0),
+                                            frame: &frame) { _, _ in
+            dispatched = true
+            return true
+        }
+        #expect(result.status == MORA_STATUS_UNAVAILABLE)
+        #expect(result.unsupportedImport == nil)
+        #expect(!dispatched)
+        #expect(mora_request_stop() == MORA_STATUS_UNAVAILABLE)
+    }
+
+    @Test(.enabled(if: mora_import_thunk_address() != 0)) func nativeBackendHandlesAndStopsImports() throws {
+        try nativeImageFixture().withUnsafeBytes { bytes in
+            let image = try NativePEFImage(bytes: bytes)
+            let vector = try image.transitionVector(for: .main)
+            var frame = MORAInvocationFrame()
+            let handled = NativePPCBackend.call(vector: vector, frame: &frame) { index, frame in
+                #expect(index == 0)
+                frame.returnGPR = 51
+                return true
+            }
+            #expect(handled.status == MORA_STATUS_SUCCESS)
+            #expect(frame.returnGPR == 51)
+            let stopped = NativePPCBackend.call(vector: vector, frame: &frame) { _, _ in false }
+            #expect(stopped.status == MORA_STATUS_STOPPED)
+            #expect(stopped.unsupportedImport == 0)
+            withExtendedLifetime(image) {}
+        }
+    }
+
     @Test(.enabled(if: mora_import_thunk_address() != 0)) func relocatedEntryCallsNativeImport() throws {
         try nativeImageFixture().withUnsafeBytes { bytes in
             let image = try NativePEFImage(bytes: bytes)

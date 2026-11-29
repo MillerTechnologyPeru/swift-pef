@@ -31,6 +31,31 @@ private let nativeImportDispatch: MORADispatchFunction = { index, frame, opaque 
 }
 
 enum NativePPCBackend {
+    /// Calls a checked TVector or the supported absolute PowerPC Mixed Mode descriptor.
+    /// The memory owner must register actual native addresses and retain all borrowed regions.
+    static func callVector(at address: UInt32, arguments: [UInt32],
+                           frame: inout MORAInvocationFrame, in memory: NativeGuestMemory,
+                           expectedProcInfo: UInt32? = nil,
+                           dispatchImport: @escaping (UInt32, inout MORAInvocationFrame) -> Bool
+    ) throws(GuestCallbackError) -> NativePPCResult {
+        guard arguments.count <= 8 else { throw .tooManyArguments }
+        let address = try GuestRoutineDescriptor.resolve(address, expectedProcInfo: expectedProcInfo,
+                                                         read: { memory.read(at: $0, count: $1) })
+        guard let bytes = memory.read(at: address, count: 8) else { throw .invalidVector }
+        let code = GuestAppleEventDescriptors.word(bytes, 0)
+        let toc = GuestAppleEventDescriptors.word(bytes, 4)
+        guard code != 0, memory.containsExecutableCode(at: code) else { throw .invalidVector }
+        frame = MORAInvocationFrame()
+        withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+            let registers = bytes.bindMemory(to: UInt32.self)
+            for (index, argument) in arguments.enumerated() { registers[index] = argument }
+        }
+        return withExtendedLifetime(memory) {
+            call(vector: MORATVector(codeAddress: code, tocAddress: toc), frame: &frame,
+                 dispatchImport: dispatchImport)
+        }
+    }
+
     /// Resolves image imports and retains their mappings while the owner dispatches API calls.
     static func call(image: NativePEFImage, entry: BlueBoxEntry, frame: inout MORAInvocationFrame,
                      additionalRegions: [NativeMemoryRegion] = [],

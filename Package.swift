@@ -26,6 +26,7 @@ import PackageDescription
 // Native section mapping tests cover writable preparation, alignment, and executable sealing.
 // Native image preparation owns actual PPC32 mappings and relocated import vectors, with synthetic PEF tests.
 // Native import dispatch requests a normal host return for unsupported calls.
+// Native memory callbacks validate complete registered ranges and write permissions.
 // PEFKit is Foundation-free. CResourceIO isolates platform xattr calls from the format parsers.
 // Embedded Swift is not enabled or validated yet; it also needs BinaryParsingEmbedded.
 

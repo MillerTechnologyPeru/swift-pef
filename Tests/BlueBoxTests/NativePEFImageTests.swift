@@ -107,6 +107,17 @@ private let nativeImageDispatch: MORADispatchFunction = { symbol, frame, context
             let stopped = NativePPCBackend.call(vector: vector, frame: &frame) { _, _ in false }
             #expect(stopped.status == MORA_STATUS_STOPPED)
             #expect(stopped.unsupportedImport == 0)
+            let named = try NativePPCBackend.call(image: image, entry: .main, frame: &frame) { imported, frame, memory in
+                #expect(imported.symbol == "foo")
+                #expect(memory.read(at: vector.codeAddress, count: 4) != nil)
+                #expect(!memory.write(at: vector.codeAddress, bytes: [0]))
+                #expect(memory.read(at: vector.tocAddress, count: 8) != nil)
+                #expect(!memory.write(at: vector.tocAddress, bytes: [0]))
+                frame.returnGPR = 64
+                return true
+            }
+            #expect(named.status == MORA_STATUS_SUCCESS)
+            #expect(frame.returnGPR == 64)
             withExtendedLifetime(image) {}
         }
     }

@@ -15,13 +15,19 @@ struct GuestAlert {
     let items: [Item]
 
     init(id: Int16, resources: ResourceFile, parameters: [PascalString]) throws(MacError) {
+        try self.init(id: id, lookup: { type, id throws(MacError) in try resources.bytes(type: type, id: id) },
+                      parameters: parameters)
+    }
+
+    /// An alert whose resources come from a lookup, such as the Resource Manager's chain.
+    init(id: Int16, lookup: (GraphiteCore.FourCharCode, Int16) throws(MacError) -> [UInt8], parameters: [PascalString]) throws(MacError) {
         do {
-            var alert = BigEndianReader(Data(try resources.bytes(type: "ALRT", id: id)))
+            var alert = BigEndianReader(Data(try lookup("ALRT", id)))
             let bounds = try alert.readRect()
             let itemID = try alert.read(Int16.self)
             let stages = try alert.read(UInt16.self)
             guard bounds.width > 0, bounds.height > 0, stages == 0x5555 else { throw MacError.mapRead }
-            var list = BigEndianReader(Data(try resources.bytes(type: "DITL", id: itemID)))
+            var list = BigEndianReader(Data(try lookup("DITL", itemID)))
             let countMinusOne = try list.read(UInt16.self)
             let count = countMinusOne == 0xFFFF ? 0 : Int(countMinusOne) + 1
             guard count <= list.remaining / 14 else { throw MacError.mapRead }

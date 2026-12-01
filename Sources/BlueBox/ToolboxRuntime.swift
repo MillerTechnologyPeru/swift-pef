@@ -32,7 +32,7 @@ struct ToolboxRuntime {
     private(set) var pendingAlert: GuestAlert?
     let appleEventHandlers = GuestAppleEventHandlers()
     private var routineDescriptors: Set<UInt32> = []
-    private var fileManager: GuestFileManager
+    private let fileManager: GuestFileManager
     /// Graphite's Code Fragment Manager, with the application registered
     /// as connection 1 when its exports are known, then InterfaceLib, which
     /// BlueBox serves, exporting the imports the application resolved. BlueBox
@@ -824,20 +824,20 @@ extension ToolboxRuntime {
         frame.returnGPR = 0
         switch name {
         case "PBReadSync", "PBRead":
-            let block = try GuestIOParameterBlock(at: a[0], read: read)
+            // Graphite's File Manager does the read; the fork's mark moves only if every write to the
+            // guest succeeds.
+            let param = try IOParamGuestCodec.decode(Coding.read(a[0], count: IOParamGuestCodec.byteCount, using: read))
+            let mark = try? fileManager.position(param.reference)
+            let outcome = try fileManager.read(param, copy: { bytes in
+                if !bytes.isEmpty { try Coding.write(param.buffer, bytes: bytes, using: write) }
+            })
             do {
-                guard block.positionMode <= 3 else { throw MacError.unimplemented }
-                let eof = try fileManager.readPositioned(block.reference, count: block.requestedCount,
-                    mode: block.positionMode, offset: block.positionOffset, output: { bytes, position in
-                        if !bytes.isEmpty { try Coding.write(block.buffer, bytes: bytes, using: write) }
-                        try block.finish(error: bytes.count < Int(block.requestedCount) ? .endOfFile : nil,
-                                         actualCount: bytes.count, position: position, write: write)
-                    })
-                if eof { frame.returnGPR = UInt32(bitPattern: MacError.endOfFile.code) }
-            } catch let error as MacError {
-                try block.finish(error: error, write: write)
+                for field in outcome.resultFields { try Coding.write(a[0] + UInt32(field.offset), bytes: field.bytes, using: write) }
+            } catch {
+                if let mark { fileManager.restoreMark(param.reference, to: mark) }
                 throw error
             }
+            frame.returnGPR = UInt32(bitPattern: outcome.result.code)
         case "FSpOpenDF", "FSpOpenRF":
             let spec = try GuestFileManager.spec(Coding.read(a[0], count: 70, using: read))
             let reference = try fileManager.open(spec, permission: Int8(truncatingIfNeeded: a[1]), resource: name == "FSpOpenRF")
@@ -858,13 +858,14 @@ extension ToolboxRuntime {
             })
             if eof { frame.returnGPR = UInt32(bitPattern: MacError.endOfFile.code) }
         case "FSMakeFSSpec":
+            // FSMakeFSSpec(vRefNum, dirID, fileName, spec): the spec is made even for a file that isn't there.
             let length = try Coding.read(a[2], count: 1, using: read)[0]
-            guard length <= 63 else { throw MacError.badName }
-            let bytes = try Coding.read(a[2], count: Int(length) + 1, using: read)
-            let spec = FileSpec(volume: reference == 0 ? GuestFileManager.volume : reference,
-                                parent: DirectoryID(a[1] == 0 ? 2 : a[1]), name: PascalString(bytes: Array(bytes.dropFirst())))
+            let name = try Coding.read(a[2], count: Int(length) + 1, using: read).dropFirst()
+            let (spec, exists) = try fileManager.catalog.makeSpec(
+                volume: reference == 0 ? GuestFileManager.volume : reference,
+                directory: DirectoryID(a[1] == 0 ? DirectoryID.root.rawValue : a[1]), name: PascalString(bytes: Array(name)))
             try Coding.write(a[3], bytes: GuestFileManager.bytes(spec), using: write)
-            try fileManager.validate(spec)
+            if !exists { throw MacError.fileNotFound }
         default: throw MacError.unimplemented
         }
     }

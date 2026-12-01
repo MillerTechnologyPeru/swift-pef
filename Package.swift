@@ -92,7 +92,8 @@ let package = Package(
                 "PPC32Core",
                 "CMORA",
                 "CMusashi",
-                .product(name: "Graphite", package: "Graphite")
+                .product(name: "Graphite", package: "Graphite"),
+                .product(name: "GraphiteMemory", package: "Graphite")
             ]
         ),
         .testTarget(

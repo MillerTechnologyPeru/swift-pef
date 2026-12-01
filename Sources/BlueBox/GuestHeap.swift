@@ -74,34 +74,12 @@ struct GuestHeap {
     /// HeapZone makes master pointers as handles need them.
     mutating func moreMasters() { lastError = 0 }
 
-    // HeapZone keeps a block whose clearing faults, which can't happen on a Mac, so BlueBox
-    // allocates uncleared, clears through the guest's memory and disposes of the block if that fails.
-
     mutating func newPointer(size: Int32, clear: Bool) -> UInt32 {
-        let pointer = run(0) { zone, _ throws(MacError) in try zone.newPointer(size, clear: false) }
-        guard clear, pointer != 0, size > 0 else { return pointer }
-        guard run(false, { _, memory throws(MacError) in try memory.zero(pointer, count: Int(size)); return true }) else {
-            let fault = memoryFault
-            disposePointer(pointer)
-            (memoryFault, lastError) = (fault, -110)
-            return 0
-        }
-        return pointer
+        run(0) { zone, _ throws(MacError) in try zone.newPointer(size, clear: clear) }
     }
 
     mutating func newHandle(size: Int32, clear: Bool) -> UInt32 {
-        let handle = run(0) { zone, _ throws(MacError) in try zone.newHandle(size, clear: false) }
-        guard clear, handle != 0, size > 0 else { return handle }
-        guard run(false, { _, memory throws(MacError) in
-            try memory.zero(try memory.load32(handle), count: Int(size))
-            return true
-        }) else {
-            let fault = memoryFault
-            disposeHandle(handle)
-            (memoryFault, lastError) = (fault, -110)
-            return 0
-        }
-        return handle
+        run(0) { zone, _ throws(MacError) in try zone.newHandle(size, clear: clear) }
     }
 
     mutating func newEmptyHandle() -> UInt32 {

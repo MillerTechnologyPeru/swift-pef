@@ -76,16 +76,17 @@ import Testing
         var heap = GuestHeap()
         var descriptors = GuestAppleEventDescriptors()
         let memory = Memory()
-        heap.moreMasters(write: memory.write)
+        heap.memory.reader = memory.read
+        heap.memory.writer = memory.write
+        // A first handle makes the zone's block of master pointers, which stays.
+        heap.disposeHandle(heap.newHandle(size: 0, clear: false))
         let free = heap.freeBytes
-        let masters = heap.availableMasterPointers
         memory.deniedWrite = 0x200
         #expect(throws: ToolboxMemoryFault(address: 0x200, write: true)) {
             try descriptors.store(Descriptor(type: "TEXT", bytes: [1, 2]), at: 0x200,
                                   heap: &heap, write: memory.write)
         }
         #expect(heap.freeBytes == free)
-        #expect(heap.availableMasterPointers == masters)
     }
 
     @Test func attributesUseGuestByteOrderAndMissingParametersReturnErrors() {
@@ -126,9 +127,9 @@ import Testing
     @Test func deliveryOwnsBorrowedDescriptorsUntilCallbackCompletion() throws {
         var runtime = ToolboxRuntime(ticks: { 1 })
         let memory = Memory()
-        _ = call("MoreMasters", [], &runtime, memory)
+        // A first handle makes the zone's block of master pointers, which stays.
+        _ = call("DisposeHandle", [call("NewHandle", [0], &runtime, memory)], &runtime, memory)
         let free = runtime.heap.freeBytes
-        let masters = runtime.heap.availableMasterPointers
         try runtime.appleEventHandlers.install(eventClass: 0x61657674, eventID: 0x6F617070,
                                                procedure: 0x1000, referenceConstant: 0xFFFFFFFF, isSystem: false)
         #expect(call("GetNextEvent", [0x0400, 0x100], &runtime, memory) == 1)
@@ -146,7 +147,6 @@ import Testing
         #expect(Int32(bitPattern: call("AEProcessAppleEvent", [0x100], &runtime, memory)) == -4)
         runtime.completeAppleEventCallback(read: memory.read, write: memory.write)
         #expect(runtime.heap.freeBytes == free)
-        #expect(runtime.heap.availableMasterPointers == masters)
         let completed = runtime.takeAppleEventCallback()
         #expect(completed == nil)
         #expect(Int32(bitPattern: call("AEProcessAppleEvent", [0x100], &runtime, memory)) == -1708)

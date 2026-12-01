@@ -53,7 +53,7 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/PureSwift/Graphite.git", branch: "master"),
-        .package(url: "https://github.com/apple/swift-binary-parsing.git", .upToNextMinor(from: "0.0.4"))
+        .package(url: "https://github.com/PureSwift/swift-binary-parsing.git", branch: "main")
     ],
     targets: [
         .target(name: "CMORATestSupport", path: "Tests/CMORATestSupport", publicHeadersPath: "include"),
@@ -92,7 +92,8 @@ let package = Package(
                 "PPC32Core",
                 "CMORA",
                 "CMusashi",
-                .product(name: "Graphite", package: "Graphite")
+                .product(name: "Graphite", package: "Graphite"),
+                .product(name: "GraphiteMemory", package: "Graphite")
             ]
         ),
         .testTarget(

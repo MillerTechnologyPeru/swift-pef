@@ -1,19 +1,33 @@
 import Graphite
 import PEFKit
 
-/// Owned export metadata for the sole prepared application connection (ID 1).
+/// PEFKit's resolved exports for the prepared application fragment, which
+/// ToolboxRuntime registers with Graphite's Code Fragment Manager. Lookup,
+/// connection and result-code rules are Graphite's.
 struct GuestFragmentSymbols {
     struct Symbol {
         let name: [UInt8]
         let address: UInt32
-        let symbolClass: UInt8
+        let kind: FragmentSymbol<UInt32>.Kind
     }
     let symbols: [Symbol]
 
-    init(symbols: [Symbol]) { self.symbols = symbols }
+    /// The library name the application's connection is registered under.
+    var name: PascalString
+
+    static let defaultName = PascalString(bytes: Array("BlueBox Application".utf8))
+
+    init(symbols: [Symbol], name: PascalString = Self.defaultName) {
+        self.symbols = symbols
+        self.name = name
+    }
+
+    var exports: [FragmentSymbol<UInt32>] {
+        symbols.map { FragmentSymbol(name: PascalString(bytes: $0.name), address: $0.address, kind: $0.kind) }
+    }
 
     init(loader: borrowing PEFLoaderSection, sections: UnsafeBufferPointer<PEFSectionAllocation>,
-         imports: UnsafeBufferPointer<UInt32>) throws(PEFError) {
+         imports: UnsafeBufferPointer<UInt32>, name: PascalString = Self.defaultName) throws(PEFError) {
         let addresses = sections.map(\.guestAddress)
         var symbols: [Symbol] = []
         for index in 0..<Int(loader.info.exportedSymbolCount) {
@@ -31,17 +45,12 @@ struct GuestFragmentSymbols {
             let address = try addresses.withUnsafeBufferPointer { (addresses) throws(PEFError) in
                 try loader.address(of: symbol, sectionAddresses: addresses, importedAddresses: imports)
             }
-            symbols.append(Symbol(name: Array(name), address: address, symbolClass: symbolClass.rawValue))
+            guard let kind = FragmentSymbol<UInt32>.Kind(rawValue: symbolClass.rawValue) else {
+                throw .malformedLoaderSection
+            }
+            symbols.append(Symbol(name: Array(name), address: address, kind: kind))
         }
         self.symbols = symbols
-    }
-
-    func validate(connection: UInt32) throws(MacError) {
-        guard connection == 1 else { throw MacError(-2801) }
-    }
-
-    func find(_ name: [UInt8]) throws(MacError) -> Symbol {
-        guard let symbol = symbols.first(where: { $0.name == name }) else { throw MacError(-2802) }
-        return symbol
+        self.name = name
     }
 }

@@ -123,6 +123,8 @@ enum BlueBoxRunner {
         var importedAddresses = [UInt32](repeating: 0, count: importCount)
         var imports: [GuestImport] = []
         var libraryNames: [UInt32: String] = [:]
+        // The InterfaceLib imports BlueBox serves, at the addresses the application uses.
+        var interfaceLibExports: [FragmentSymbol<UInt32>] = []
         try importedAddresses.withUnsafeMutableBufferPointer { addresses in
             try loader.resolveImports(
                 into: addresses,
@@ -138,18 +140,25 @@ enum BlueBoxRunner {
                     imports.append(GuestImport(library: libraryNames[library] ?? "?",
                                                symbol: String(decoding: name, as: UTF8.self),
                                                symbolClass: symbolClass))
+                    let address: UInt32
+                    let trap = PPC32State.importTrapBase + index * 4
                     if libraryNames[library] == "InterfaceLib", symbolClass == .data,
                        String(decoding: name, as: UTF8.self) == "qd" {
-                        return GuestQuickDrawGlobals.address
-                    }
-                    let trap = PPC32State.importTrapBase + index * 4
-                    if symbolClass == .tVector {
+                        address = GuestQuickDrawGlobals.address
+                    } else if symbolClass == .tVector {
                         vectorPointer.storeBytes(of: trap.bigEndian, toByteOffset: Int(index) * 8, as: UInt32.self)
                         vectorPointer.storeBytes(of: UInt32(0), toByteOffset: Int(index) * 8 + 4, as: UInt32.self)
-                        return vectorBase + index * 8
+                        address = vectorBase + index * 8
+                    } else {
+                        // Code imports branch here; accesses through unresolved data/TOC imports fault.
+                        address = trap
                     }
-                    // Code imports branch here; accesses through unresolved data/TOC imports fault.
-                    return trap
+                    if libraryNames[library] == "InterfaceLib",
+                       let kind = FragmentSymbol<UInt32>.Kind(rawValue: symbolClass.rawValue) {
+                        interfaceLibExports.append(FragmentSymbol(name: PascalString(bytes: Array(name)),
+                                                                  address: address, kind: kind))
+                    }
+                    return address
                 }
             )
         }
@@ -230,7 +239,7 @@ enum BlueBoxRunner {
         }
         var toolbox = ToolboxRuntime(screenPixels: memory.hostPointer(for: GuestQuickDrawGlobals.screenAddress),
                                      resources: resources, files: files + (applicationFile.map { [$0] } ?? []),
-                                     fragmentSymbols: fragmentSymbols)
+                                     fragmentSymbols: fragmentSymbols, interfaceLibExports: interfaceLibExports)
         var executionEntry = entry
         var execution = regions.withUnsafeBufferPointer { regions in
             let budget = GuestInstructionBudget(maxInstructions)

@@ -112,6 +112,27 @@ struct ToolboxRuntime {
             } catch let error as MacError {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             } catch { return false }
+        case "EqualString", "RelString":
+            // Graphite owns the comparison; Boolean arguments are their low bytes.
+            guard let readGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(4)) }
+            do {
+                let first = try GuestStringConversion.pascal(at: a[0], read: readGuest)
+                let second = try GuestStringConversion.pascal(at: a[1], read: readGuest)
+                let caseSensitive = UInt8(truncatingIfNeeded: a[2]) != 0
+                let diacriticSensitive = UInt8(truncatingIfNeeded: a[3]) != 0
+                if symbol.symbol == "EqualString" {
+                    frame.returnGPR = TextUtilities.equalString(first, second, caseSensitive: caseSensitive,
+                                                                diacriticSensitive: diacriticSensitive) ? 1 : 0
+                } else {
+                    let order = TextUtilities.relString(first, second, caseSensitive: caseSensitive,
+                                                        diacriticSensitive: diacriticSensitive)
+                    frame.returnGPR = UInt32(bitPattern: Int32(order))
+                }
+            } catch {
+                guestMemoryFault = error
+                return false
+            }
         case "GetCurrentISA":
             frame.returnGPR = 1
         case "NewRoutineDescriptor":

@@ -40,7 +40,7 @@ import Testing
             #expect(result == handled)
             return frame
         }
-        func request(count: Int32, mode: UInt16 = 0, offset: Int32 = 0, reference: UInt16 = 128) {
+        func request(count: Int32, mode: UInt16 = 0, offset: Int32 = 0, reference: UInt16 = 2) {
             put(0x1000, [UInt8](repeating: 0xA5, count: 50))
             put(0x1018, [UInt8(reference >> 8), UInt8(truncatingIfNeeded: reference)])
             put(0x1020, GuestAppleEventDescriptors.word(0x2000))
@@ -49,7 +49,7 @@ import Testing
             put(0x102E, GuestAppleEventDescriptors.word(UInt32(bitPattern: offset)))
         }
         func position() -> UInt32 {
-            #expect(call("GetFPos", [128, 0x3000]).returnGPR == 0)
+            #expect(call("GetFPos", [2, 0x3000]).returnGPR == 0)
             return word(0x3000)
         }
     }
@@ -85,10 +85,20 @@ import Testing
         #expect(guest.position() == 5)
     }
 
+    @Test func newlineReadsStopAfterTheNewlineCharacter() {
+        // Graphite's File Manager takes ioPosMode's newline bit and character, which BlueBox once refused.
+        let guest = Guest()
+        guest.request(count: 5, mode: 0x1E81, offset: 0)
+        #expect(guest.call("PBReadSync", [0x1000]).returnGPR == 0)
+        #expect(guest.read(0x2000, 3) == [10, 20, 30])
+        #expect(guest.word(0x1028) == 3)
+        #expect(guest.position() == 3)
+    }
+
     @Test func normalErrorsUpdateResultAndClearActualCount() {
         for (count, mode, offset, reference, error): (Int32, UInt16, Int32, UInt16, Int32) in [
-            (-1, 0, 0, 128, -50), (1, 1, -1, 128, -40), (1, 1, 6, 128, -39),
-            (1, 0x40, 0, 128, -4), (1, 0, 0, 0xFFFF, -51)
+            (-1, 0, 0, 2, -50), (1, 1, -1, 2, -40), (1, 1, 6, 2, -39),
+            (1, 0x40, 0, 2, -50), (1, 0, 0, 0xFFFF, -51)
         ] {
             let guest = Guest()
             guest.request(count: count, mode: mode, offset: offset, reference: reference)

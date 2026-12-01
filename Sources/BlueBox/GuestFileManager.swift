@@ -7,107 +7,101 @@ struct GuestFile {
     var resourceFork: [UInt8] = []
 }
 
-/// A single root directory of immutable snapshots, with independent marks per open fork.
-/// Guest names are catalog keys; they are never interpreted as host filesystem paths.
+/// The guest's File Manager: Graphite's `FileSystem` over a `SnapshotCatalog` of the mounted files,
+/// which owns names, forks, marks and reference numbers. Guest names are catalog keys; they are
+/// never interpreted as host filesystem paths.
 struct GuestFileManager {
     static let volume: Int16 = -100
-    private struct OpenFork {
-        let bytes: [UInt8]
-        var mark: Int = 0
-    }
-    private let files: [GuestFile]
-    private var forks: [Int16: OpenFork] = [:]
+    let catalog: SnapshotCatalog
+    let files: FileSystem
 
-    init(files: [GuestFile] = []) { self.files = files }
+    /// Files whose names HFS would refuse (empty, over 31 bytes, with a colon or a duplicate) aren't mounted.
+    init(files: [GuestFile] = []) {
+        func entry(_ file: GuestFile) -> SnapshotCatalog.Entry {
+            .file(SnapshotCatalog.File(name: file.name, dataFork: file.dataFork, resourceFork: file.resourceFork))
+        }
+        var mounted: [SnapshotCatalog.Entry] = []
+        var catalog: SnapshotCatalog?
+        for file in files {
+            if let next = try? SnapshotCatalog(volume: Self.volume, name: PascalString(bytes: Array("BlueBox".utf8)),
+                                               contents: mounted + [entry(file)]) {
+                mounted.append(entry(file))
+                catalog = next
+            }
+        }
+        self.catalog = catalog ?? (try! SnapshotCatalog(volume: Self.volume, name: PascalString(bytes: Array("BlueBox".utf8)),
+                                                        contents: []))
+        self.files = FileSystem(volume: Volume(reference: Self.volume, name: "BlueBox"))
+    }
 
     static func spec(_ bytes: [UInt8]) throws(MacError) -> FileSpec {
-        guard bytes.count == 70, bytes[6] <= 63 else { throw .badName }
-        return FileSpec(volume: Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1])),
-                        parent: DirectoryID(GuestAppleEventDescriptors.word(bytes, 2)),
-                        name: PascalString(bytes: Array(bytes[7..<7 + Int(bytes[6])])))
+        try FileSpecGuestCodec.decode(bytes)
     }
 
     static func bytes(_ spec: FileSpec) -> [UInt8] {
-        let volume = UInt16(bitPattern: spec.volume)
-        let name = Array(spec.name.bytes.prefix(63))
-        return [UInt8(volume >> 8), UInt8(truncatingIfNeeded: volume)]
-            + GuestAppleEventDescriptors.word(spec.parent.rawValue) + [UInt8(name.count)]
-            + name + [UInt8](repeating: 0, count: 63 - name.count)
+        (try? FileSpecGuestCodec.encode(spec)) ?? [UInt8](repeating: 0, count: FileSpecGuestCodec.byteCount)
     }
 
-    private func lookup(_ spec: FileSpec) throws(MacError) -> GuestFile {
-        guard spec.volume == 0 || spec.volume == Self.volume else { throw .noSuchVolume }
-        guard spec.parent.rawValue == 0 || spec.parent == .root else { throw .directoryNotFound }
-        guard !spec.name.bytes.isEmpty, spec.name.bytes.count <= 63,
-              !spec.name.bytes.contains(0), !spec.name.bytes.contains(58) else { throw .badName }
-        guard let file = files.first(where: { $0.name.string.lowercased() == spec.name.string.lowercased() }) else {
-            throw .fileNotFound
-        }
-        return file
+    /// Volume 0 and folder 0 are the default volume and the root, which the caller resolves.
+    private func resolved(_ spec: FileSpec) -> FileSpec {
+        FileSpec(volume: spec.volume == 0 ? Self.volume : spec.volume,
+                 parent: spec.parent.rawValue == 0 ? .root : spec.parent, name: spec.name)
     }
 
-    func validate(_ spec: FileSpec) throws(MacError) { _ = try lookup(spec) }
+    func validate(_ spec: FileSpec) throws(MacError) { _ = try catalog.file(resolved(spec)) }
 
-    mutating func open(_ spec: FileSpec, permission: Int8, resource: Bool) throws(MacError) -> Int16 {
+    func open(_ spec: FileSpec, permission: Int8, resource: Bool) throws(MacError) -> Int16 {
         guard (0...4).contains(permission) else { throw .parameter }
-        let file = try lookup(spec)
-        guard permission == 0 || permission == 1 else { throw .permission }
-        let bytes = resource ? file.resourceFork : file.dataFork
-        guard bytes.count <= Int32.max else { throw MacError(-108) }
-        guard let reference = (Int16(128)..<384).first(where: { forks[$0] == nil }) else { throw .tooManyFilesOpen }
-        forks[reference] = OpenFork(bytes: bytes)
-        return reference
+        return try files.open(resolved(spec), in: catalog, fork: resource ? .resource : .data,
+                              permission: ForkPermission(permission)).reference
     }
 
-    mutating func close(_ reference: Int16) throws(MacError) {
-        guard forks.removeValue(forKey: reference) != nil else { throw .referenceNumber }
-    }
+    func close(_ reference: Int16) throws(MacError) { try files.close(reference) }
 
     func size(_ reference: Int16) throws(MacError) -> UInt32 {
-        guard let fork = forks[reference] else { throw .referenceNumber }
-        return UInt32(fork.bytes.count)
+        let outcome = FileManagerIO.getEndOfFile(IOParam(reference: reference), in: files)
+        guard outcome.result == .success else { throw outcome.result }
+        return outcome.param.miscellaneous
     }
 
     func position(_ reference: Int16) throws(MacError) -> UInt32 {
-        guard let fork = forks[reference] else { throw .referenceNumber }
-        return UInt32(fork.mark)
+        let outcome = FileManagerIO.getPosition(IOParam(reference: reference), in: files)
+        guard outcome.result == .success else { throw outcome.result }
+        return UInt32(bitPattern: outcome.param.positionOffset)
     }
 
-    mutating func seek(_ reference: Int16, mode: UInt16, offset: Int32) throws(MacError) {
-        guard var fork = forks[reference] else { throw .referenceNumber }
-        fork.mark = try positionedMark(fork, mode: mode, offset: offset)
-        forks[reference] = fork
-    }
-
-    private func positionedMark(_ fork: OpenFork, mode: UInt16, offset: Int32) throws(MacError) -> Int {
+    /// SetFPos. A mark past the end stops at the end, and the call reports eofErr.
+    func seek(_ reference: Int16, mode: UInt16, offset: Int32) throws(MacError) {
         guard mode <= 3 else { throw .parameter }
-        let mark: Int64
-        switch ForkPosition(mode: mode, offset: Int64(offset)) {
-        case .start(let offset): mark = offset
-        case .end(let offset): mark = Int64(fork.bytes.count) + offset
-        case .mark(let offset): mark = Int64(fork.mark) + offset
+        let outcome = FileManagerIO.setPosition(IOParam(reference: reference, positionMode: mode, positionOffset: offset),
+                                                in: files)
+        guard outcome.result == .success else { throw outcome.result }
+    }
+
+    /// PBRead: reads through `copy`, which puts the bytes in guest memory. If it throws, nothing was
+    /// read and the mark stays. Returns the finished call, whose result may be eofErr.
+    func read(_ param: IOParam, copy: ([UInt8]) throws -> Void) throws -> FileManagerIO.Outcome {
+        switch FileManagerIO.read(param, in: files) {
+        case .finished(let outcome):
+            return outcome
+        case .copy(let pending):
+            do { try copy(pending.bytes) } catch {
+                _ = FileManagerIO.abandon(pending, error: .memoryAddress)
+                throw error
+            }
+            return FileManagerIO.commit(pending)
         }
-        guard mark >= 0 else { throw .position }
-        guard mark <= fork.bytes.count else { throw .endOfFile }
-        return Int(mark)
     }
 
-    /// Commit the mark only after checked guest output succeeds.
-    mutating func read(_ reference: Int16, count: Int32,
-                       output: ([UInt8]) throws -> Void) throws -> Bool {
-        try readPositioned(reference, count: count, mode: 0, offset: 0) { bytes, _ in try output(bytes) }
+    /// Puts a fork's mark back, for a call whose results the guest's memory refused after the read.
+    func restoreMark(_ reference: Int16, to mark: UInt32) {
+        try? files.fork(reference)?.seek(.start(Int64(mark)))
     }
 
-    mutating func readPositioned(_ reference: Int16, count: Int32, mode: UInt16, offset: Int32,
-                                output: ([UInt8], UInt32) throws -> Void) throws -> Bool {
-        guard var fork = forks[reference] else { throw MacError.referenceNumber }
-        guard count >= 0 else { throw MacError.parameter }
-        fork.mark = try positionedMark(fork, mode: mode, offset: offset)
-        let actual = min(Int(count), fork.bytes.count - fork.mark)
-        let bytes = Array(fork.bytes[fork.mark..<fork.mark + actual])
-        try output(bytes, UInt32(fork.mark + actual))
-        fork.mark += actual
-        forks[reference] = fork
-        return actual < Int(count)
+    /// FSRead: a read at the mark; the Boolean is whether the end came first.
+    func read(_ reference: Int16, count: Int32, output: ([UInt8]) throws -> Void) throws -> Bool {
+        let outcome = try read(IOParam(reference: reference, requestCount: count), copy: output)
+        guard outcome.result == .success || outcome.result == .endOfFile else { throw outcome.result }
+        return outcome.result == .endOfFile
     }
 }

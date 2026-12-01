@@ -34,8 +34,9 @@ struct ToolboxRuntime {
     private var routineDescriptors: Set<UInt32> = []
     private var fileManager: GuestFileManager
     /// Graphite's Code Fragment Manager, with the application registered
-    /// as connection 1 when its exports are known. BlueBox can't yet load
-    /// other fragments, so no library is available to GetSharedLibrary.
+    /// as connection 1 when its exports are known, then InterfaceLib, which
+    /// BlueBox serves, exporting the imports the application resolved. BlueBox
+    /// can't yet load other fragments, so no other library is available.
     private var fragments = CodeFragmentRegistry<UInt32>()
     private var appleEventDescriptors = GuestAppleEventDescriptors()
     private var launchEventAvailable = true
@@ -53,6 +54,7 @@ struct ToolboxRuntime {
          resources: ResourceFile? = nil,
          files: [GuestFile] = [],
          fragmentSymbols: GuestFragmentSymbols? = nil,
+         interfaceLibExports: [FragmentSymbol<UInt32>]? = nil,
          ticks: @escaping () -> UInt32 = { SystemClock.ticks }) {
         self.ticks = ticks
         self.resources = resources
@@ -62,6 +64,10 @@ struct ToolboxRuntime {
             // CFM init block names.
             _ = try? fragments.register(.init(libraryName: fragmentSymbols.name, architecture: "pwpc",
                                               exports: fragmentSymbols.exports))
+        }
+        if let interfaceLibExports {
+            _ = try? fragments.register(.init(libraryName: PascalString(bytes: Array("InterfaceLib".utf8)),
+                                              architecture: "pwpc", exports: interfaceLibExports))
         }
         let bounds = GuestQuickDrawGlobals.screenBounds
         let pixels = screenPixels.map {

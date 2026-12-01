@@ -49,9 +49,11 @@ import Testing
         try manager.seek(reference, mode: 0, offset: Int32.max)
         #expect(try manager.position(reference) == 1)
         #expect(throws: MacError.position) { try manager.seek(reference, mode: 1, offset: -1) }
+        // Mac OS 9.2.2: a mark past the end stops at the end, and the call reports eofErr.
         #expect(throws: MacError.endOfFile) { try manager.seek(reference, mode: 1, offset: 5) }
+        #expect(try manager.position(reference) == 4)
         #expect(throws: MacError.parameter) { try manager.read(reference, count: -1) { _ in } }
-        #expect(try manager.position(reference) == 1)
+        #expect(try manager.position(reference) == 4)
     }
 
     @Test func catalogAndPermissionsReturnSpecificErrors() throws {
@@ -69,9 +71,9 @@ import Testing
         invalid.name = PascalString(bytes: Array("Missing".utf8))
         #expect(throws: MacError.fileNotFound) { try manager.validate(invalid) }
         invalid.name = PascalString(bytes: Array("::secret".utf8))
-        #expect(throws: MacError.badName) { try manager.validate(invalid) }
+        #expect(throws: MacError.fileNotFound) { try manager.validate(invalid) }
         var references: [Int16] = []
-        for _ in 0..<256 { references.append(try manager.open(spec, permission: 1, resource: false)) }
+        for _ in 2..<FileSystem.maximumOpenForks { references.append(try manager.open(spec, permission: 1, resource: false)) }
         #expect(throws: MacError.tooManyFilesOpen) { try manager.open(spec, permission: 1, resource: false) }
         try manager.close(references[0])
         #expect(try manager.open(spec, permission: 1, resource: false) == references[0])
@@ -99,14 +101,14 @@ import Testing
         }
         put(0x100, GuestFileManager.bytes(spec))
         #expect(call("FSpOpenDF", [0x100, 1, 0x200]) == 0)
-        #expect(get(0x200, 2) == [0, 128])
+        #expect(get(0x200, 2) == [0, 2])
         put(0x204, [0, 0, 0, 6])
-        #expect(Int32(bitPattern: call("FSRead", [128, 0x204, 0x300])) == -39)
+        #expect(Int32(bitPattern: call("FSRead", [2, 0x204, 0x300])) == -39)
         #expect(get(0x204, 4) == [0, 0, 0, 4])
         #expect(get(0x300, 4) == [1, 2, 3, 4])
-        #expect(call("GetFPos", [128, 0x208]) == 0)
+        #expect(call("GetFPos", [2, 0x208]) == 0)
         #expect(get(0x208, 4) == [0, 0, 0, 4])
-        #expect(call("FSClose", [128]) == 0)
-        #expect(Int32(bitPattern: call("FSClose", [128])) == -51)
+        #expect(call("FSClose", [2]) == 0)
+        #expect(Int32(bitPattern: call("FSClose", [2])) == -51)
     }
 }

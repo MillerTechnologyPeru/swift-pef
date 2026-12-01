@@ -1,5 +1,6 @@
 import CMORA
 import Graphite
+import GraphiteMixedMode
 import PPC32Core
 import Testing
 @testable import BlueBox
@@ -242,7 +243,7 @@ import Testing
         let pointer = call("NewRoutineDescriptor", [0x01002000, 0xFE0, 0xFFFFFF01], &runtime, memory)
         #expect(pointer != 0)
         #expect(memory.read(pointer, 32) == [0xAA, 0xFE, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-            0, 0, 0x0F, 0xE0, 0, 1, 0, 0, 1, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0])
+            0, 0, 0x0F, 0xE0, 0, 1, 0, 4, 1, 0, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0])
         #expect(call("GetPtrSize", [pointer], &runtime, memory) == 32)
         _ = call("DisposeRoutineDescriptor", [pointer], &runtime, memory)
         #expect(runtime.heap.freeBytes == free)
@@ -266,7 +267,8 @@ import Testing
         #expect(throws: GuestCallbackError.unsupportedRoutineDescriptor) {
             try GuestRoutineDescriptor.resolve(0x200, expectedProcInfo: 0x1234, read: memory.read)
         }
-        for (offset, value): (Int, UInt8) in [(2, 6), (3, 1), (11, 1), (17, 0), (19, 1), (19, 2), (28, 1)] {
+        // Mac OS 9.2.2: version 6, a 68k record, a relative or preparing record are not run here.
+        for (offset, value): (Int, UInt8) in [(2, 6), (17, 0), (19, 1), (19, 2)] {
             var invalid = bytes
             invalid[offset] = value
             _ = memory.write(0x200, invalid)
@@ -274,6 +276,25 @@ import Testing
                 try GuestRoutineDescriptor.resolve(0x200, expectedProcInfo: 0xFE0, read: memory.read)
             }
         }
+        // A second record the memory can't supply is a bad vector.
+        var truncated = bytes
+        truncated[11] = 1
+        _ = memory.write(0x200, truncated)
+        #expect(throws: GuestCallbackError.invalidVector) {
+            try GuestRoutineDescriptor.resolve(0x200, expectedProcInfo: 0xFE0, read: memory.read)
+        }
+        // The capture shows a PowerPC caller ignoring the descriptor's flags and the selector.
+        for (offset, value): (Int, UInt8) in [(3, 1), (28, 1)] {
+            var ignored = bytes
+            ignored[offset] = value
+            _ = memory.write(0x200, ignored)
+            #expect(try GuestRoutineDescriptor.resolve(0x200, expectedProcInfo: 0xFE0, read: memory.read) == 0x1000)
+        }
+        // A fat descriptor runs its second record, the PowerPC one.
+        let fat = RoutineDescriptor(m68k: 0x2000, powerPC: 0x3000,
+                                    procedureInformation: ProcedureInformation(rawValue: 0xFE0))
+        _ = memory.write(0x200, fat.bytes)
+        #expect(try GuestRoutineDescriptor.resolve(0x200, expectedProcInfo: 0xFE0, read: memory.read) == 0x3000)
         _ = memory.write(0x200, [0xAA, 0xFE])
         #expect(throws: GuestCallbackError.invalidVector) {
             try GuestRoutineDescriptor.resolve(0x200, expectedProcInfo: nil, read: { address, count in

@@ -82,4 +82,55 @@ import Testing
                                                read: { _, _ in [65] }, write: { _, _ in true })
         }
     }
+
+    /// Runs EqualString or RelString on strings at 16 and `secondAddress`, with
+    /// whole registers for the Boolean arguments.
+    private func compare(_ name: String, _ first: [UInt8], _ second: [UInt8], caseSensitive: UInt32,
+                         diacriticSensitive: UInt32 = 0, secondAddress: UInt32 = 288) -> (Bool, UInt32, ToolboxRuntime) {
+        var memory = [UInt8](repeating: 0, count: 600)
+        memory.replaceSubrange(16 ..< 16 + first.count, with: first)
+        memory.replaceSubrange(Int(secondAddress) ..< Int(secondAddress) + second.count, with: second)
+        var frame = MORAInvocationFrame()
+        withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+            let registers = bytes.bindMemory(to: UInt32.self)
+            registers[0] = 16
+            registers[1] = secondAddress
+            registers[2] = caseSensitive
+            registers[3] = diacriticSensitive
+        }
+        var runtime = ToolboxRuntime()
+        let handled = runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector),
+                                       frame: &frame, readGuest: { address, count in
+            guard Int(address) <= memory.count, count <= memory.count - Int(address) else { return nil }
+            return Array(memory[Int(address)..<Int(address) + count])
+        })
+        return (handled, frame.returnGPR, runtime)
+    }
+
+    @Test func equalStringUsesGraphiteAndTheBooleansLowBytes() {
+        // "Résumé" against "RESUME": equal only ignoring case and diacritics.
+        let first: [UInt8] = [6, 0x52, 0x8E, 0x73, 0x75, 0x6D, 0x8E]
+        let second: [UInt8] = [6] + Array("RESUME".utf8)
+        #expect(compare("EqualString", first, second, caseSensitive: 0, diacriticSensitive: 0).1 == 1)
+        #expect(compare("EqualString", first, second, caseSensitive: 0, diacriticSensitive: 1).1 == 0)
+        #expect(compare("EqualString", first, second, caseSensitive: 1).1 == 0)
+        // Only the low byte of a Boolean counts.
+        #expect(compare("EqualString", first, second, caseSensitive: 0x100, diacriticSensitive: 0xFF00).1 == 1)
+        #expect(compare("EqualString", [0], [0], caseSensitive: 1).1 == 1)
+    }
+
+    @Test func relStringOrdersThroughGraphite() {
+        let (handled, result, _) = compare("RelString", [1, 0x61], [1, 0x62], caseSensitive: 0)
+        #expect(handled)
+        #expect(result == UInt32(bitPattern: -1))
+        #expect(compare("RelString", [1, 0x62], [1, 0x61], caseSensitive: 0).1 == 1)
+        #expect(compare("RelString", [1, 0x61], [1, 0x41], caseSensitive: 0).1 == 0)
+    }
+
+    @Test func unreadableStringStopsAsAMemoryFault() {
+        // A length byte whose string runs past the end of guest memory.
+        let (handled, _, runtime) = compare("EqualString", [1, 0x61], [5], caseSensitive: 0, secondAddress: 599)
+        #expect(!handled)
+        #expect(runtime.guestMemoryFault == ToolboxMemoryFault(address: 599, write: false))
+    }
 }

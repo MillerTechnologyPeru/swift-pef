@@ -81,6 +81,11 @@ struct ToolboxRuntime {
     mutating func dispatch(_ symbol: GuestImport, frame: inout MORAInvocationFrame,
                            readGuest: ((UInt32, Int) -> [UInt8]?)? = nil,
                            writeGuest: ((UInt32, [UInt8]) -> Bool)? = nil) -> Bool {
+        // Graphite's heap reaches guest memory through this dispatch's closures, and only during it.
+        let outer = (heap.memory.reader, heap.memory.writer)
+        heap.memory.reader = readGuest
+        heap.memory.writer = writeGuest
+        defer { (heap.memory.reader, heap.memory.writer) = outer }
         guard symbol.library == "InterfaceLib",
               symbol.symbolClass == .tVector || symbol.symbolClass == .code || symbol.symbolClass == .glue else {
             return false
@@ -169,7 +174,7 @@ struct ToolboxRuntime {
             let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
             guard UInt8(truncatingIfNeeded: a[2]) == 1 else { return false }
             if a[0] == 0 { frame.returnGPR = 0; break }
-            let pointer = heap.newPointer(size: Int32(GuestRoutineDescriptor.byteCount), clear: false, write: writeGuest)
+            let pointer = heap.newPointer(size: Int32(GuestRoutineDescriptor.byteCount), clear: false)
             frame.returnGPR = pointer
             if pointer != 0 {
                 guard writeGuest(pointer, GuestRoutineDescriptor.bytes(vector: a[0], procInfo: a[1])) else {
@@ -260,7 +265,7 @@ struct ToolboxRuntime {
             if resourceHandles.values.contains(handle) {
                 if symbol.symbol == "ReleaseResource" {
                     guard let writeGuest else { return false }
-                    heap.disposeHandle(handle, write: writeGuest)
+                    heap.disposeHandle(handle)
                 }
                 if heap.memoryFault == nil {
                     resourceHandles = resourceHandles.filter { $0.value != handle }
@@ -349,16 +354,16 @@ struct ToolboxRuntime {
         case "MaxApplZone":
             heap.maximizeApplicationZone()
         case "MoreMasters":
-            guard let writeGuest else { return false }
-            heap.moreMasters(write: writeGuest)
+            heap.moreMasters()
         case "NewPtr", "NewPtrClear", "NewHandle", "NewHandleClear", "NewEmptyHandle":
             guard let writeGuest else { return false }
             let size = withUnsafeBytes(of: frame.gpr) { Int32(bitPattern: $0.bindMemory(to: UInt32.self)[0]) }
             if symbol.symbol == "NewPtr" || symbol.symbol == "NewPtrClear" {
-                frame.returnGPR = heap.newPointer(size: size, clear: symbol.symbol == "NewPtrClear", write: writeGuest)
+                frame.returnGPR = heap.newPointer(size: size, clear: symbol.symbol == "NewPtrClear")
+            } else if symbol.symbol == "NewEmptyHandle" {
+                frame.returnGPR = heap.newEmptyHandle()
             } else {
-                frame.returnGPR = heap.newHandle(size: symbol.symbol == "NewEmptyHandle" ? 0 : size,
-                                               clear: symbol.symbol == "NewHandleClear", write: writeGuest)
+                frame.returnGPR = heap.newHandle(size: size, clear: symbol.symbol == "NewHandleClear")
             }
         case "DisposePtr", "DisposPtr", "DisposeHandle", "DisposHandle", "GetPtrSize", "GetHandleSize":
             let address = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
@@ -368,13 +373,46 @@ struct ToolboxRuntime {
                 if heap.lastError == 0 { routineDescriptors.remove(address) }
             case "DisposeHandle", "DisposHandle":
                 guard let writeGuest else { return false }
-                heap.disposeHandle(address, write: writeGuest)
+                heap.disposeHandle(address)
                 if heap.memoryFault == nil, heap.lastError == 0 {
                     resourceHandles = resourceHandles.filter { $0.value != address }
                 }
             case "GetPtrSize": frame.returnGPR = UInt32(bitPattern: heap.pointerSize(address))
             default: frame.returnGPR = UInt32(bitPattern: heap.handleSize(address))
             }
+        case "SetHandleSize", "SetPtrSize", "ReallocateHandle", "ReallocHandle", "HSetState":
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            let size = Int32(bitPattern: a[1])
+            switch symbol.symbol {
+            case "SetHandleSize": heap.setHandleSize(a[0], size)
+            case "SetPtrSize": heap.setPointerSize(a[0], size)
+            case "HSetState": heap.setState(a[0], UInt8(truncatingIfNeeded: a[1]))
+            default: heap.reallocateHandle(a[0], size)
+            }
+        case "HLock", "HUnlock", "HPurge", "HNoPurge", "HSetRBit", "HClrRBit", "EmptyHandle":
+            let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            switch symbol.symbol {
+            case "HLock": heap.update(handle, setting: .locked)
+            case "HUnlock": heap.update(handle, clearing: .locked)
+            case "HPurge": heap.update(handle, setting: .purgeable)
+            case "HNoPurge": heap.update(handle, clearing: .purgeable)
+            case "HSetRBit": heap.update(handle, setting: .resource)
+            case "HClrRBit": heap.update(handle, clearing: .resource)
+            default: heap.emptyHandle(handle)
+            }
+        case "HGetState":
+            let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            frame.returnGPR = UInt32(heap.state(handle))
+        case "RecoverHandle":
+            let pointer = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            frame.returnGPR = heap.recoverHandle(pointer)
+        case "CompactMem":
+            frame.returnGPR = heap.compact()
+        case "PurgeMem":
+            let size = withUnsafeBytes(of: frame.gpr) { Int32(bitPattern: $0.bindMemory(to: UInt32.self)[0]) }
+            heap.purge(needing: size)
+        case "MaxBlock":
+            frame.returnGPR = heap.largestBlock
         case "MemError":
             frame.returnGPR = UInt32(bitPattern: Int32(heap.lastError))
         case "FreeMem":
@@ -554,7 +592,7 @@ struct ToolboxRuntime {
         do throws(MacError) {
             guard let resources else { throw MacError.resourceNotFound }
             let bytes = try resources.bytes(type: key.type, id: key.id)
-            let handle = heap.loadedHandle(bytes: bytes, write: write)
+            let handle = heap.loadedHandle(bytes: bytes)
             guard handle != 0 else {
                 lastResourceError = heap.lastError == 0 ? -108 : Int32(heap.lastError)
                 return 0
@@ -606,12 +644,28 @@ extension ToolboxRuntime {
                                             write: (UInt32, [UInt8]) -> Bool) {
         defer { callbackRecords = nil; appleEventCallbackActive = false }
         guard let records = callbackRecords else { return }
-        for address in [records, records + 8] {
-            do { try appleEventDescriptors.dispose(at: address, heap: &heap, read: read, write: write) }
-            catch let fault as ToolboxMemoryFault { guestMemoryFault = fault }
-            catch { /* A guest may already have disposed a borrowed descriptor. */ }
+        withGuestMemory(read: read, write: write) { runtime in
+            for address in [records, records + 8] {
+                do { try runtime.appleEventDescriptors.dispose(at: address, heap: &runtime.heap, read: read, write: write) }
+                catch let fault as ToolboxMemoryFault { runtime.guestMemoryFault = fault }
+                catch { /* A guest may already have disposed a borrowed descriptor. */ }
+            }
+            runtime.heap.disposePointer(records)
         }
-        heap.disposePointer(records)
+    }
+
+    /// Lends Graphite's heap the guest memory closures for the length of `body`, outside a dispatch.
+    private mutating func withGuestMemory(read: (UInt32, Int) -> [UInt8]?, write: (UInt32, [UInt8]) -> Bool,
+                                          _ body: (inout ToolboxRuntime) -> Void) {
+        withoutActuallyEscaping(read) { read in
+            withoutActuallyEscaping(write) { write in
+                let outer = (heap.memory.reader, heap.memory.writer)
+                heap.memory.reader = read
+                heap.memory.writer = write
+                defer { (heap.memory.reader, heap.memory.writer) = outer }
+                body(&self)
+            }
+        }
     }
 
     private mutating func dispatchAppleEvent(_ name: String, frame: inout MORAInvocationFrame,
@@ -738,7 +792,7 @@ extension ToolboxRuntime {
             deliveredAppleEventRecord = nil
             let event = AppleEvent(eventClass: AppleEvent.Core.eventClass, eventID: AppleEvent.Core.openApplication)
             guard let handler = appleEventHandlers.handler(for: event) else { throw MacError.eventNotHandled }
-            let records = heap.newPointer(size: 16, clear: true, write: write)
+            let records = heap.newPointer(size: 16, clear: true)
             if let fault = heap.memoryFault { throw fault }
             guard records != 0 else { throw MacError(Int32(heap.lastError)) }
             do {

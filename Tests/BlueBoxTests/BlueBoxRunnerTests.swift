@@ -426,6 +426,25 @@ import PEFKit
         }
     }
 
+    @Test(arguments: [(UInt32(0x0100), UInt32(1)), (1, 0)])
+    func guestComparesStringsWithEqualString(caseSensitive: UInt32, equal: UInt32) throws {
+        // Build "\3Abc" at r2+0x28 and "\3aBC" at r2+0x30, then EqualString(r3, r4, r5, false).
+        let code: [UInt32] = [0x7FC802A6, 0x38620028, 0x38820030,
+                              0x38000003, 0x98030000, 0x38000041, 0x98030001,
+                              0x38000062, 0x98030002, 0x38000063, 0x98030003,
+                              0x38000003, 0x98040000, 0x38000061, 0x98040001,
+                              0x38000042, 0x98040002, 0x38000043, 0x98040003,
+                              0x38A00000 | caseSensitive, 0x38C00000,
+                              0x81820004, 0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421,
+                              0x7FC803A6, 0x4E800020]
+        let report = try executable(code, imported: true, importedSymbol: "EqualString").withUnsafeBytes {
+            try BlueBoxRunner.run(bytes: $0)
+        }
+        #expect(report.execution.stop == .returned)
+        #expect(report.execution.r3 == equal)
+        #expect(report.handledImportCount == 1)
+    }
+
     @Test func guestWritesAllocatedPointerAndDereferencesAllocatedHandle() throws {
         for handle in [false, true] {
             var code: [UInt32] = [0x7FC802A6, 0x38600010, 0x81820004, 0x800C0000,

@@ -224,7 +224,8 @@ enum BlueBoxRunner {
         let resources = try resourceFork.map { try ResourceFile(bytes: $0) }
         let fragmentSymbols = try allocations.withUnsafeBufferPointer { sections in
             try importedAddresses.withUnsafeBufferPointer { imports in
-                try GuestFragmentSymbols(loader: loader, sections: sections, imports: imports)
+                try GuestFragmentSymbols(loader: loader, sections: sections, imports: imports,
+                                         name: applicationFile?.name ?? GuestFragmentSymbols.defaultName)
             }
         }
         var toolbox = ToolboxRuntime(screenPixels: memory.hostPointer(for: GuestQuickDrawGlobals.screenAddress),

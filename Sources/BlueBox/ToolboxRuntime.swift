@@ -33,7 +33,10 @@ struct ToolboxRuntime {
     let appleEventHandlers = GuestAppleEventHandlers()
     private var routineDescriptors: Set<UInt32> = []
     private var fileManager: GuestFileManager
-    private let fragmentSymbols: GuestFragmentSymbols?
+    /// Graphite's Code Fragment Manager, with the application registered
+    /// as connection 1 when its exports are known. BlueBox can't yet load
+    /// other fragments, so no library is available to GetSharedLibrary.
+    private var fragments = CodeFragmentRegistry<UInt32>()
     private var appleEventDescriptors = GuestAppleEventDescriptors()
     private var launchEventAvailable = true
     private var deliveredAppleEventRecord: [UInt8]?
@@ -54,7 +57,12 @@ struct ToolboxRuntime {
         self.ticks = ticks
         self.resources = resources
         fileManager = GuestFileManager(files: files)
-        self.fragmentSymbols = fragmentSymbols
+        if let fragmentSymbols {
+            // A fresh registry gives the first connection ID 1, the one the
+            // CFM init block names.
+            _ = try? fragments.register(.init(libraryName: fragmentSymbols.name, architecture: "pwpc",
+                                              exports: fragmentSymbols.exports))
+        }
         let bounds = GuestQuickDrawGlobals.screenBounds
         let pixels = screenPixels.map {
             PixelBuffer(wrapping: $0, rowBytes: GuestQuickDrawGlobals.screenRowBytes,
@@ -76,20 +84,35 @@ struct ToolboxRuntime {
             return true
         }
         switch symbol.symbol {
-        case "FindSymbol", "CountSymbols":
+        case "FindSymbol", "CountSymbols", "GetIndSymbol", "GetSharedLibrary":
             guard let readGuest, let writeGuest else { return false }
-            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(4)) }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(6)) }
+            typealias Coding = GuestAppleEventDescriptors
             do {
-                guard let fragmentSymbols else { throw MacError(-2801) }
-                try fragmentSymbols.validate(connection: a[0])
-                if symbol.symbol == "CountSymbols" {
-                    try GuestAppleEventDescriptors.write(a[1], bytes: GuestAppleEventDescriptors.word(UInt32(fragmentSymbols.symbols.count)), using: writeGuest)
-                } else {
-                    let length = try GuestAppleEventDescriptors.read(a[1], count: 1, using: readGuest)[0]
-                    let bytes = try GuestAppleEventDescriptors.read(a[1], count: Int(length) + 1, using: readGuest)
-                    let export = try fragmentSymbols.find(Array(bytes.dropFirst()))
-                    try GuestAppleEventDescriptors.write(a[2], bytes: GuestAppleEventDescriptors.word(export.address), using: writeGuest)
-                    try GuestAppleEventDescriptors.write(a[3], bytes: [export.symbolClass], using: writeGuest)
+                switch symbol.symbol {
+                case "GetSharedLibrary":
+                    guard try getSharedLibrary(a, read: readGuest, write: writeGuest) else { return false }
+                case "CountSymbols":
+                    let count = try fragments.countSymbols(.init(rawValue: UInt64(a[0])))
+                    try Coding.write(a[1], bytes: Coding.word(UInt32(count)), using: writeGuest)
+                default:
+                    let connection = CodeFragmentRegistry<UInt32>.ConnectionID(rawValue: UInt64(a[0]))
+                    let export: FragmentSymbol<UInt32>
+                    let outputs: (address: UInt32, kind: UInt32)
+                    // Graphite judges the connection before any guest name is read.
+                    _ = try fragments.countSymbols(connection)
+                    if symbol.symbol == "FindSymbol" {
+                        let name = try GuestStringConversion.pascal(at: a[1], read: readGuest)
+                        export = try fragments.findSymbol(connection, name: name)
+                        outputs = (a[2], a[3])
+                    } else {
+                        // GetIndSymbol(connection, index, name, address, class): zero-based.
+                        export = try fragments.symbol(connection, index: Int(Int32(bitPattern: a[1])))
+                        try Coding.write(a[2], bytes: export.name.lengthPrefixed, using: writeGuest)
+                        outputs = (a[3], a[4])
+                    }
+                    try Coding.write(outputs.address, bytes: Coding.word(export.address), using: writeGuest)
+                    try Coding.write(outputs.kind, bytes: [export.kind.rawValue], using: writeGuest)
                 }
                 frame.returnGPR = 0
             } catch let fault as ToolboxMemoryFault {
@@ -481,6 +504,39 @@ struct ToolboxRuntime {
         }
         handledImportCount += 1
         return true
+    }
+
+    /// GetSharedLibrary(libName, archType, loadFlags, &connID, &mainAddr, errName), with
+    /// Graphite deciding the result. False leaves the call unsupported: a request Graphite
+    /// answers by asking the host to prepare a fragment, which BlueBox can't yet do.
+    private mutating func getSharedLibrary(_ a: [UInt32], read: (UInt32, Int) -> [UInt8]?,
+                                           write: (UInt32, [UInt8]) -> Bool) throws -> Bool {
+        typealias Coding = GuestAppleEventDescriptors
+        let name = try GuestStringConversion.pascal(at: a[0], read: read)
+        let architecture = FourCharCode(a[1])
+        let request: CodeFragmentRegistry<UInt32>.LibraryRequest
+        do {
+            if a[2] == 2 {
+                // kFindCFrag: an existing connection, without a new reference.
+                let (id, main) = try fragments.sharedLibrary(name: name, architecture: architecture, retain: false)
+                request = .connected(id, main)
+            } else {
+                request = try fragments.getSharedLibrary(name: name, architecture: architecture, loadFlags: a[2])
+            }
+        } catch {
+            // Inside Macintosh: errName names the fragment that couldn't be found.
+            if error.code == -2804, a[5] != 0 { try Coding.write(a[5], bytes: name.lengthPrefixed, using: write) }
+            throw error
+        }
+        switch request {
+        case let .connected(id, main):
+            try Coding.write(a[3], bytes: Coding.word(UInt32(truncatingIfNeeded: id.rawValue)), using: write)
+            try Coding.write(a[4], bytes: Coding.word(main ?? 0), using: write)
+            return true
+        case let .preparePrivateCopy(ticket, _), let .prepareLibrary(ticket, _, _):
+            try? fragments.cancelPreparation(ticket)
+            return false
+        }
     }
 
     /// Keep one loaded guest handle per application resource until release or detach.

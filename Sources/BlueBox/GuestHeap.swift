@@ -1,155 +1,193 @@
-/// Bounded first-fit application heap. Metadata stays on the host; payloads and master pointers are guest addresses.
-/// Blocks do not move yet. Resizing, purging, grow-zone callbacks and system zones are unsupported.
+import Graphite
+import GraphiteMemory
+
+/// Guest memory for Graphite during one Toolbox dispatch: the runner's checked read and write
+/// closures, installed by ToolboxRuntime for the call. The first access they refuse is kept as
+/// the call's memory fault.
+final class DispatchGuestMemory: GuestMemory {
+    var reader: ((UInt32, Int) -> [UInt8]?)?
+    var writer: ((UInt32, [UInt8]) -> Bool)?
+    private(set) var fault: ToolboxMemoryFault?
+
+    func read(_ address: UInt32, count: Int) throws(MacError) -> [UInt8] {
+        guard let bytes = reader?(address, count), bytes.count == count else {
+            fault = fault ?? ToolboxMemoryFault(address: address, write: false)
+            throw .memoryAddress
+        }
+        return bytes
+    }
+
+    func write(_ bytes: [UInt8], at address: UInt32) throws(MacError) {
+        guard writer?(address, bytes) == true else {
+            fault = fault ?? ToolboxMemoryFault(address: address, write: true)
+            throw .memoryAddress
+        }
+    }
+
+    func clearFault() { fault = nil }
+}
+
+/// The application heap: Graphite's HeapZone, which owns allocation, handles, master pointers,
+/// sizes, state bits and MemError, over the guest range the runner commits. This adapter maps its
+/// results to Toolbox return values and keeps the first memory fault for the runner.
 struct GuestHeap {
     static let address: UInt32 = 0x4000_0000
     static let byteCount: UInt32 = 16 * 1024 * 1024
 
-    private struct Range {
-        var address: UInt32
-        var length: UInt32
-    }
-    private enum Kind { case pointer, handleData, masters }
-    private struct Block {
-        let size: Int32
-        let span: UInt32
-        let kind: Kind
-    }
-    private var free: [Range]
-    private var blocks: [UInt32: Block] = [:]
-    private var handles: [UInt32: UInt32] = [:]
-    private var masters: [UInt32] = []
-    private var handleGenerations: [UInt32: UInt64] = [:]
-    private var nextHandleGeneration: UInt64 = 0
-    func handleGeneration(_ handle: UInt32) -> UInt64? { handleGenerations[handle] }
+    let memory: DispatchGuestMemory
+    let zone: HeapZone
     private(set) var lastError: Int16 = 0
     private(set) var memoryFault: ToolboxMemoryFault?
-    var freeBytes: UInt32 { free.reduce(0) { $0 + $1.length } }
-    var availableMasterPointers: Int { masters.count }
 
-    init(capacity: UInt32 = Self.byteCount) {
-        free = capacity == 0 ? [] : [Range(address: Self.address, length: min(capacity, Self.byteCount))]
+    var freeBytes: UInt32 { zone.freeBytes }
+
+    var largestBlock: UInt32 { zone.largestBlock }
+
+    init(capacity: UInt32 = Self.byteCount, memory: DispatchGuestMemory = DispatchGuestMemory()) {
+        self.memory = memory
+        zone = HeapZone(memory: memory, range: Self.address ..< Self.address + min(capacity, Self.byteCount))
     }
 
-    /// The fixed application zone is already committed to its limit; expansion cannot purge live blocks.
+    func handleGeneration(_ handle: UInt32) -> UInt64? {
+        zone.handleID(handle).map { UInt64($0.generation) }
+    }
+
+    /// Runs a HeapZone call, keeping MemError, and a memory fault if the guest's memory refused it.
+    private mutating func run<T>(_ fallback: T,
+                                 _ body: (HeapZone, DispatchGuestMemory) throws(MacError) -> T) -> T {
+        let (zone, memory) = (zone, memory)
+        memory.clearFault()
+        do {
+            let value = try body(zone, memory)
+            lastError = zone.memError
+            return value
+        } catch {
+            lastError = zone.memError == 0 ? Int16(truncatingIfNeeded: error.code) : zone.memError
+            if let fault = memory.fault { memoryFault = fault }
+            return fallback
+        }
+    }
+
+    /// The fixed application zone is already committed to its limit.
     mutating func maximizeApplicationZone() { lastError = 0 }
 
-    mutating func moreMasters(write: (UInt32, [UInt8]) -> Bool) {
-        let address = allocate(size: 256, kind: .masters)
-        guard address != 0 else { return }
-        guard write(address, [UInt8](repeating: 0, count: 256)) else {
-            release(address)
-            memoryFault = ToolboxMemoryFault(address: address, write: true)
-            return
-        }
-        masters.append(contentsOf: (0..<64).reversed().map { address + UInt32($0 * 4) })
-    }
+    /// HeapZone makes master pointers as handles need them.
+    mutating func moreMasters() { lastError = 0 }
 
-    mutating func newPointer(size: Int32, clear: Bool, write: (UInt32, [UInt8]) -> Bool) -> UInt32 {
-        let pointer = allocate(size: size, kind: .pointer)
-        guard pointer != 0 else { return 0 }
-        if clear, size > 0, !write(pointer, [UInt8](repeating: 0, count: Int(size))) {
-            release(pointer)
-            memoryFault = ToolboxMemoryFault(address: pointer, write: true)
+    // HeapZone keeps a block whose clearing faults, which can't happen on a Mac, so BlueBox
+    // allocates uncleared, clears through the guest's memory and disposes of the block if that fails.
+
+    mutating func newPointer(size: Int32, clear: Bool) -> UInt32 {
+        let pointer = run(0) { zone, _ throws(MacError) in try zone.newPointer(size, clear: false) }
+        guard clear, pointer != 0, size > 0 else { return pointer }
+        guard run(false, { _, memory throws(MacError) in try memory.zero(pointer, count: Int(size)); return true }) else {
+            let fault = memoryFault
+            disposePointer(pointer)
+            (memoryFault, lastError) = (fault, -110)
             return 0
         }
         return pointer
     }
 
-    mutating func newHandle(size: Int32, clear: Bool, write: (UInt32, [UInt8]) -> Bool) -> UInt32 {
-        guard size >= 0 else { lastError = -108; return 0 }
-        if masters.isEmpty { moreMasters(write: write) }
-        guard memoryFault == nil, let handle = masters.last else { return 0 }
-        let pointer = size == 0 ? 0 : allocate(size: size, kind: .handleData)
-        guard size == 0 || pointer != 0 else { return 0 }
-        if clear, size > 0, !write(pointer, [UInt8](repeating: 0, count: Int(size))) {
-            release(pointer)
-            memoryFault = ToolboxMemoryFault(address: pointer, write: true)
+    mutating func newHandle(size: Int32, clear: Bool) -> UInt32 {
+        let handle = run(0) { zone, _ throws(MacError) in try zone.newHandle(size, clear: false) }
+        guard clear, handle != 0, size > 0 else { return handle }
+        guard run(false, { _, memory throws(MacError) in
+            try memory.zero(try memory.load32(handle), count: Int(size))
+            return true
+        }) else {
+            let fault = memoryFault
+            disposeHandle(handle)
+            (memoryFault, lastError) = (fault, -110)
             return 0
         }
-        let bytes = [UInt8(pointer >> 24), UInt8(truncatingIfNeeded: pointer >> 16),
-                     UInt8(truncatingIfNeeded: pointer >> 8), UInt8(truncatingIfNeeded: pointer)]
-        guard write(handle, bytes) else {
-            if pointer != 0 { release(pointer) }
-            memoryFault = ToolboxMemoryFault(address: handle, write: true)
+        return handle
+    }
+
+    mutating func newEmptyHandle() -> UInt32 {
+        run(0) { zone, _ throws(MacError) in try zone.newEmptyHandle() }
+    }
+
+    /// A handle holding `bytes`, never left partly written for the guest to see.
+    mutating func loadedHandle(bytes: [UInt8]) -> UInt32 {
+        guard bytes.count <= Int32.max else { lastError = -108; return 0 }
+        let handle = newHandle(size: Int32(bytes.count), clear: false)
+        guard handle != 0, !bytes.isEmpty else { return handle }
+        let written = run(false) { _, memory throws(MacError) in
+            try memory.write(bytes, at: try memory.load32(handle))
+            return true
+        }
+        guard written else {
+            let fault = memoryFault
+            disposeHandle(handle)
+            (memoryFault, lastError) = (fault, -110)
             return 0
         }
-        masters.removeLast()
-        handles[handle] = pointer
-        nextHandleGeneration += 1
-        handleGenerations[handle] = nextHandleGeneration
-        lastError = 0
         return handle
     }
 
     mutating func disposePointer(_ pointer: UInt32) {
-        guard blocks[pointer]?.kind == .pointer else { lastError = -111; return }
-        release(pointer)
-        lastError = 0
+        run(()) { zone, _ throws(MacError) in try zone.disposePointer(pointer) }
     }
 
-    /// Create a loaded handle without exposing a partially populated resource to the guest.
-    mutating func loadedHandle(bytes: [UInt8], write: (UInt32, [UInt8]) -> Bool) -> UInt32 {
-        guard bytes.count <= Int32.max else { lastError = -108; return 0 }
-        let handle = newHandle(size: Int32(bytes.count), clear: false, write: write)
-        guard handle != 0, let pointer = handles[handle] else { return 0 }
-        if !bytes.isEmpty, !write(pointer, bytes) {
-            disposeHandle(handle, write: write)
-            memoryFault = ToolboxMemoryFault(address: pointer, write: true)
-            return 0
-        }
-        return handle
-    }
-
-    mutating func disposeHandle(_ handle: UInt32, write: (UInt32, [UInt8]) -> Bool) {
-        guard let pointer = handles[handle] else { lastError = handle == 0 ? -109 : -111; return }
-        guard write(handle, [0, 0, 0, 0]) else {
-            memoryFault = ToolboxMemoryFault(address: handle, write: true)
-            return
-        }
-        if pointer != 0 { release(pointer) }
-        handles.removeValue(forKey: handle)
-        handleGenerations.removeValue(forKey: handle)
-        masters.append(handle)
-        lastError = 0
+    mutating func disposeHandle(_ handle: UInt32) {
+        run(()) { zone, _ throws(MacError) in try zone.disposeHandle(handle) }
     }
 
     mutating func pointerSize(_ pointer: UInt32) -> Int32 {
-        guard let block = blocks[pointer], block.kind == .pointer else { lastError = -111; return 0 }
-        lastError = 0
-        return block.size
+        run(0) { zone, _ throws(MacError) in try zone.pointerSize(pointer) }
     }
 
     mutating func handleSize(_ handle: UInt32) -> Int32 {
-        guard let pointer = handles[handle] else { lastError = handle == 0 ? -109 : -111; return 0 }
-        lastError = 0
-        return pointer == 0 ? 0 : blocks[pointer]?.size ?? 0
+        run(0) { zone, _ throws(MacError) in try zone.handleSize(handle) }
     }
 
-    private mutating func allocate(size: Int32, kind: Kind) -> UInt32 {
-        guard size >= 0 else { lastError = -108; return 0 }
-        let span = (UInt32(max(1, size)) + 15) / 16 * 16
-        guard let index = free.firstIndex(where: { $0.length >= span }) else { lastError = -108; return 0 }
-        let address = free[index].address
-        free[index].address += span
-        free[index].length -= span
-        if free[index].length == 0 { free.remove(at: index) }
-        blocks[address] = Block(size: size, span: span, kind: kind)
-        lastError = 0
-        return address
+    mutating func setHandleSize(_ handle: UInt32, _ size: Int32) {
+        run(()) { zone, _ throws(MacError) in try zone.setHandleSize(handle, size) }
     }
 
-    private mutating func release(_ address: UInt32) {
-        guard let block = blocks.removeValue(forKey: address) else { return }
-        free.append(Range(address: address, length: block.span))
-        free.sort { $0.address < $1.address }
-        var merged: [Range] = []
-        for range in free {
-            if let last = merged.last, last.address + last.length == range.address {
-                merged[merged.count - 1].length += range.length
-            } else {
-                merged.append(range)
-            }
+    mutating func setPointerSize(_ pointer: UInt32, _ size: Int32) {
+        run(()) { zone, _ throws(MacError) in try zone.setPointerSize(pointer, size) }
+    }
+
+    mutating func emptyHandle(_ handle: UInt32) {
+        run(()) { zone, _ throws(MacError) in try zone.emptyHandle(handle) }
+    }
+
+    mutating func reallocateHandle(_ handle: UInt32, _ size: Int32) {
+        run(()) { zone, _ throws(MacError) in try zone.reallocateHandle(handle, size) }
+    }
+
+    mutating func recoverHandle(_ pointer: UInt32) -> UInt32 {
+        run(0) { zone, _ throws(MacError) in try zone.recoverHandle(pointer) }
+    }
+
+    /// HGetState. A handle with no block gives the low byte of its error, as on Mac OS 9.2.2.
+    mutating func state(_ handle: UInt32) -> UInt8 {
+        memory.clearFault()
+        do {
+            let state = try zone.state(handle)
+            lastError = zone.memError
+            return state.rawValue
+        } catch {
+            lastError = zone.memError
+            return UInt8(truncatingIfNeeded: error.code)
         }
-        free = merged
+    }
+
+    mutating func setState(_ handle: UInt32, _ state: UInt8) {
+        run(()) { zone, _ throws(MacError) in try zone.setState(handle, HeapZone.State(rawValue: state)) }
+    }
+
+    mutating func update(_ handle: UInt32, setting set: HeapZone.State = [], clearing clear: HeapZone.State = []) {
+        run(()) { zone, _ throws(MacError) in try zone.update(handle, setting: set, clearing: clear) }
+    }
+
+    mutating func compact() -> UInt32 {
+        run(0) { zone, _ throws(MacError) in try zone.compact() }
+    }
+
+    mutating func purge(needing size: Int32) {
+        run(()) { zone, _ throws(MacError) in try zone.purge(needing: size) }
     }
 }

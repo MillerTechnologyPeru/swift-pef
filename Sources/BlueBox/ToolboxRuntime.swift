@@ -765,16 +765,12 @@ extension ToolboxRuntime {
                 throw MacError.descriptorNotFound
             }
             guard a[2] == DescriptorType.wildCard.rawValue || a[2] == item.type.rawValue else { throw MacError.coercionFailed }
-            // Graphite stores scalar attributes in host order; guest records are big-endian.
+            // Graphite stores the attributes it makes in host order; guest records are big-endian. The
+            // address attribute and guest-written data are the guest's own bytes already.
             var guestItem = item
-            if attribute, [AppleEvent.Attribute.eventClass, AppleEvent.Attribute.eventID].contains(FourCharCode(a[1])),
-               let code = item.code { guestItem.bytes = Coding.word(code.rawValue) }
-            if attribute, FourCharCode(a[1]) == AppleEvent.Attribute.returnID {
-                let id = UInt16(bitPattern: item.load(as: Int16.self) ?? 0)
-                guestItem.bytes = [UInt8(id >> 8), UInt8(truncatingIfNeeded: id)]
-            }
-            if attribute, FourCharCode(a[1]) == AppleEvent.Attribute.transactionID {
-                guestItem.bytes = Coding.word(UInt32(bitPattern: item.load(as: Int32.self) ?? 0))
+            if attribute, [AppleEvent.Attribute.eventClass, AppleEvent.Attribute.eventID,
+                           AppleEvent.Attribute.returnID, AppleEvent.Attribute.transactionID].contains(FourCharCode(a[1])) {
+                guestItem = item.toBigEndian()
             }
             if name.hasSuffix("Ptr") {
                 guard Int32(bitPattern: a[5]) >= 0 else { throw MacError.parameter }

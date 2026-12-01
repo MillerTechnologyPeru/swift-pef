@@ -93,7 +93,8 @@ let package = Package(
                 "CMORA",
                 "CMusashi",
                 .product(name: "Graphite", package: "Graphite"),
-                .product(name: "GraphiteMemory", package: "Graphite")
+                .product(name: "GraphiteMemory", package: "Graphite"),
+                .product(name: "GraphiteMixedMode", package: "Graphite")
             ]
         ),
         .testTarget(

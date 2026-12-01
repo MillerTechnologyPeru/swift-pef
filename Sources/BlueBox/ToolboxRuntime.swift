@@ -7,6 +7,7 @@ struct ToolboxMemoryFault: Error, Equatable {
 }
 
 private struct GuestResourceKey: Hashable {
+    let reference: Int16
     let type: FourCharCode
     let id: Int16
 }
@@ -26,7 +27,8 @@ struct ToolboxRuntime {
     private(set) var dialogs: DialogManagerState?
     private(set) var heap = GuestHeap()
     private let gestalt = GuestGestalt.makeTable()
-    private let resources: ResourceFile?
+    /// The Resource Manager's chain of open resource files, over the File Manager's file system.
+    private let resourceChain: ResourceChain
     private(set) var lastResourceError: Int32 = 0
     private var resourceHandles: [GuestResourceKey: UInt32] = [:]
     private(set) var pendingAlert: GuestAlert?
@@ -57,8 +59,9 @@ struct ToolboxRuntime {
          interfaceLibExports: [FragmentSymbol<UInt32>]? = nil,
          ticks: @escaping () -> UInt32 = { SystemClock.ticks }) {
         self.ticks = ticks
-        self.resources = resources
         fileManager = GuestFileManager(files: files)
+        resourceChain = ResourceChain(fileSystem: fileManager.files)
+        if let resources, let bytes = try? resources.write() { _ = try? resourceChain.open(bytes: bytes) }
         if let fragmentSymbols {
             // A fresh registry gives the first connection ID 1, the one the
             // CFM init block names.
@@ -236,14 +239,16 @@ struct ToolboxRuntime {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             }
         case "StopAlert":
-            guard let resources, let dialogs, let screen = quickDraw.mainDevice else { return false }
+            guard resourceChain.current != 0, let dialogs, let screen = quickDraw.mainDevice else { return false }
             let arguments = withUnsafeBytes(of: frame.gpr) { bytes in
                 let registers = bytes.bindMemory(to: UInt32.self)
                 return (Int16(truncatingIfNeeded: registers[0]), registers[1])
             }
             guard arguments.1 == 0 else { return false } // A guest filter requires callback execution.
             do {
-                let alert = try GuestAlert(id: arguments.0, resources: resources, parameters: dialogs.parameterText)
+                let chain = resourceChain
+                let alert = try GuestAlert(id: arguments.0, lookup: { type, id throws(MacError) in try chain.get(type: type, id: id).bytes ?? [] },
+                                           parameters: dialogs.parameterText)
                 alert.draw(on: screen, fonts: initializeFonts(), font: dialogs.font)
                 pendingAlert = alert
                 return false // Suspend at the import; do not return an invented item number.
@@ -251,15 +256,69 @@ struct ToolboxRuntime {
                 lastResourceError = error.code
                 return false
             }
-        case "GetResource", "Get1Resource", "GetString":
+        case "GetResource", "Get1Resource", "GetString", "GetNamedResource", "Get1NamedResource",
+             "GetIndResource", "Get1IndResource":
             guard let writeGuest else { return false }
-            let arguments = withUnsafeBytes(of: frame.gpr) { bytes in
-                let registers = bytes.bindMemory(to: UInt32.self)
-                return (registers[0], registers[1])
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            let oneFile = symbol.symbol.hasPrefix("Get1")
+            var name = PascalString()
+            if symbol.symbol.hasSuffix("NamedResource") {
+                guard let readGuest else { return false }
+                guard let length = readGuest(a[1], 1), let bytes = readGuest(a[1] &+ 1, Int(length[0])),
+                      bytes.count == Int(length[0]) else {
+                    guestMemoryFault = ToolboxMemoryFault(address: a[1], write: false)
+                    return false
+                }
+                name = PascalString(bytes: bytes)
             }
-            let key = GuestResourceKey(type: symbol.symbol == "GetString" ? "STR " : FourCharCode(arguments.0),
-                                       id: Int16(truncatingIfNeeded: symbol.symbol == "GetString" ? arguments.0 : arguments.1))
-            frame.returnGPR = loadResource(key, write: writeGuest)
+            do throws(MacError) {
+                let found: ResourceChain.Found
+                switch symbol.symbol {
+                case "GetString": found = try resourceChain.get(type: "STR ", id: Int16(truncatingIfNeeded: a[0]))
+                case "GetNamedResource", "Get1NamedResource":
+                    found = try resourceChain.get(type: FourCharCode(a[0]), named: name, oneFile: oneFile)
+                case "GetIndResource", "Get1IndResource":
+                    found = try resourceChain.get(type: FourCharCode(a[0]), index: Int(Int16(truncatingIfNeeded: a[1])), oneFile: oneFile)
+                default:
+                    found = try resourceChain.get(type: FourCharCode(a[0]), id: Int16(truncatingIfNeeded: a[1]), oneFile: oneFile)
+                }
+                frame.returnGPR = loadResource(found)
+            } catch {
+                lastResourceError = error.code
+                frame.returnGPR = 0
+            }
+        case "CurResFile":
+            frame.returnGPR = UInt32(UInt16(bitPattern: resourceChain.current))
+        case "UseResFile":
+            do throws(MacError) {
+                try resourceChain.use(Int16(truncatingIfNeeded: withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }))
+                lastResourceError = 0
+            } catch { lastResourceError = error.code }
+        case "CountResources", "Count1Resources":
+            let type = FourCharCode(withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] })
+            frame.returnGPR = UInt32(resourceChain.count(type: type, oneFile: symbol.symbol == "Count1Resources"))
+            lastResourceError = 0
+        case "CountTypes", "Count1Types":
+            frame.returnGPR = UInt32(resourceChain.types(oneFile: symbol.symbol == "Count1Types").count)
+            lastResourceError = 0
+        case "GetIndType", "Get1IndType":
+            guard let writeGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            let types = resourceChain.types(oneFile: symbol.symbol == "Get1IndType")
+            let index = Int(Int16(truncatingIfNeeded: a[1]))
+            // A type that isn't there is 0, and resNotFound.
+            let type = index >= 1 && index <= types.count ? types[index - 1] : FourCharCode(0)
+            guard writeGuest(a[0], GuestAppleEventDescriptors.word(type.rawValue)) else {
+                guestMemoryFault = ToolboxMemoryFault(address: a[0], write: true)
+                return false
+            }
+            lastResourceError = type.rawValue == 0 ? MacError.resourceNotFound.code : 0
+        case "UniqueID", "Unique1ID":
+            let type = FourCharCode(withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] })
+            frame.returnGPR = UInt32(UInt16(bitPattern: resourceChain.uniqueID(type: type, oneFile: symbol.symbol == "Unique1ID")))
+            lastResourceError = 0
+        case "SetResLoad":
+            resourceChain.loadsResources = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] } & 0xFF != 0
         case "ReleaseResource", "DetachResource":
             let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
             if resourceHandles.values.contains(handle) {
@@ -319,8 +378,7 @@ struct ToolboxRuntime {
             }
             let string: PascalString
             do throws(MacError) {
-                guard let resources else { throw MacError.resourceNotFound }
-                let list = try StringList(bytes: resources.bytes(type: StringList.resourceType, id: arguments.1))
+                let list = try StringList(bytes: resourceChain.get(type: StringList.resourceType, id: arguments.1).bytes ?? [])
                 string = list[Int(arguments.2)]
                 lastResourceError = 0
             } catch {
@@ -583,27 +641,21 @@ struct ToolboxRuntime {
         }
     }
 
-    /// Keep one loaded guest handle per application resource until release or detach.
-    private mutating func loadResource(_ key: GuestResourceKey, write: (UInt32, [UInt8]) -> Bool) -> UInt32 {
+    /// Keep one loaded guest handle per resource until release or detach.
+    private mutating func loadResource(_ found: ResourceChain.Found) -> UInt32 {
+        let key = GuestResourceKey(reference: found.reference, type: found.resource.type, id: found.resource.id)
         if let handle = resourceHandles[key] {
             lastResourceError = 0
             return handle
         }
-        do throws(MacError) {
-            guard let resources else { throw MacError.resourceNotFound }
-            let bytes = try resources.bytes(type: key.type, id: key.id)
-            let handle = heap.loadedHandle(bytes: bytes)
-            guard handle != 0 else {
-                lastResourceError = heap.lastError == 0 ? -108 : Int32(heap.lastError)
-                return 0
-            }
-            resourceHandles[key] = handle
-            lastResourceError = 0
-            return handle
-        } catch {
-            lastResourceError = error.code
+        let handle = heap.loadedHandle(bytes: found.bytes ?? [])
+        guard handle != 0 else {
+            lastResourceError = heap.lastError == 0 ? -108 : Int32(heap.lastError)
             return 0
         }
+        resourceHandles[key] = handle
+        lastResourceError = 0
+        return handle
     }
 
     /// Load the built-in fallback once per fragment; resource and host font loading are separate.

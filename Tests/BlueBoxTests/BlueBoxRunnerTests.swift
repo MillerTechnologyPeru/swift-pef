@@ -471,7 +471,8 @@ import PEFKit
             try BlueBoxRunner.run(bytes: $0)
         }
         #expect(report.execution.stop == .returned)
-        #expect(Int32(bitPattern: report.execution.r3) == -108)
+        // NewPtr(-1): memSCErr, as Mac OS 9.2.2 gave (Graphite's Memory Manager capture).
+        #expect(Int32(bitPattern: report.execution.r3) == -116)
         #expect(report.handledImportCount == 2)
     }
 

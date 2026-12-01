@@ -7,8 +7,13 @@ enum GuestFragmentContext {
     static let specAddress: UInt32 = address + 64
     static let nameAddress: UInt32 = address + 144
 
-    static func bytes(containerLength: Int, application: GuestFile?) -> [UInt8] {
+    /// The caller owns and validates the complete context and container ranges.
+    static func bytes(containerLength: Int, application: GuestFile?,
+                      address: UInt32 = Self.address,
+                      containerAddress: UInt32 = Self.containerAddress) -> [UInt8] {
         typealias Coding = GuestAppleEventDescriptors
+        let specAddress = address + 64
+        let nameAddress = address + 144
         // Context, closure and connection IDs identify the sole prepared application fragment.
         var bytes = Coding.word(1) + Coding.word(1) + Coding.word(1)
         if application != nil {

@@ -33,7 +33,11 @@ struct ToolboxRuntime {
     let appleEventHandlers = GuestAppleEventHandlers()
     private var routineDescriptors: Set<UInt32> = []
     private var fileManager: GuestFileManager
-    private let fragmentSymbols: GuestFragmentSymbols?
+    /// Graphite's Code Fragment Manager, with the application registered
+    /// as connection 1 when its exports are known, then InterfaceLib, which
+    /// BlueBox serves, exporting the imports the application resolved. BlueBox
+    /// can't yet load other fragments, so no other library is available.
+    private var fragments = CodeFragmentRegistry<UInt32>()
     private var appleEventDescriptors = GuestAppleEventDescriptors()
     private var launchEventAvailable = true
     private var deliveredAppleEventRecord: [UInt8]?
@@ -50,11 +54,21 @@ struct ToolboxRuntime {
          resources: ResourceFile? = nil,
          files: [GuestFile] = [],
          fragmentSymbols: GuestFragmentSymbols? = nil,
+         interfaceLibExports: [FragmentSymbol<UInt32>]? = nil,
          ticks: @escaping () -> UInt32 = { SystemClock.ticks }) {
         self.ticks = ticks
         self.resources = resources
         fileManager = GuestFileManager(files: files)
-        self.fragmentSymbols = fragmentSymbols
+        if let fragmentSymbols {
+            // A fresh registry gives the first connection ID 1, the one the
+            // CFM init block names.
+            _ = try? fragments.register(.init(libraryName: fragmentSymbols.name, architecture: "pwpc",
+                                              exports: fragmentSymbols.exports))
+        }
+        if let interfaceLibExports {
+            _ = try? fragments.register(.init(libraryName: PascalString(bytes: Array("InterfaceLib".utf8)),
+                                              architecture: "pwpc", exports: interfaceLibExports))
+        }
         let bounds = GuestQuickDrawGlobals.screenBounds
         let pixels = screenPixels.map {
             PixelBuffer(wrapping: $0, rowBytes: GuestQuickDrawGlobals.screenRowBytes,
@@ -67,25 +81,49 @@ struct ToolboxRuntime {
     mutating func dispatch(_ symbol: GuestImport, frame: inout MORAInvocationFrame,
                            readGuest: ((UInt32, Int) -> [UInt8]?)? = nil,
                            writeGuest: ((UInt32, [UInt8]) -> Bool)? = nil) -> Bool {
+        // Graphite's heap reaches guest memory through this dispatch's closures, and only during it.
+        let outer = (heap.memory.reader, heap.memory.writer)
+        heap.memory.reader = readGuest
+        heap.memory.writer = writeGuest
+        defer { (heap.memory.reader, heap.memory.writer) = outer }
         guard symbol.library == "InterfaceLib",
               symbol.symbolClass == .tVector || symbol.symbolClass == .code || symbol.symbolClass == .glue else {
             return false
         }
+        if GraphiteClockImports.dispatch(symbol, frame: &frame, ticks: ticks) {
+            handledImportCount += 1
+            return true
+        }
         switch symbol.symbol {
-        case "FindSymbol", "CountSymbols":
+        case "FindSymbol", "CountSymbols", "GetIndSymbol", "GetSharedLibrary":
             guard let readGuest, let writeGuest else { return false }
-            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(4)) }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(6)) }
+            typealias Coding = GuestAppleEventDescriptors
             do {
-                guard let fragmentSymbols else { throw MacError(-2801) }
-                try fragmentSymbols.validate(connection: a[0])
-                if symbol.symbol == "CountSymbols" {
-                    try GuestAppleEventDescriptors.write(a[1], bytes: GuestAppleEventDescriptors.word(UInt32(fragmentSymbols.symbols.count)), using: writeGuest)
-                } else {
-                    let length = try GuestAppleEventDescriptors.read(a[1], count: 1, using: readGuest)[0]
-                    let bytes = try GuestAppleEventDescriptors.read(a[1], count: Int(length) + 1, using: readGuest)
-                    let export = try fragmentSymbols.find(Array(bytes.dropFirst()))
-                    try GuestAppleEventDescriptors.write(a[2], bytes: GuestAppleEventDescriptors.word(export.address), using: writeGuest)
-                    try GuestAppleEventDescriptors.write(a[3], bytes: [export.symbolClass], using: writeGuest)
+                switch symbol.symbol {
+                case "GetSharedLibrary":
+                    guard try getSharedLibrary(a, read: readGuest, write: writeGuest) else { return false }
+                case "CountSymbols":
+                    let count = try fragments.countSymbols(.init(rawValue: UInt64(a[0])))
+                    try Coding.write(a[1], bytes: Coding.word(UInt32(count)), using: writeGuest)
+                default:
+                    let connection = CodeFragmentRegistry<UInt32>.ConnectionID(rawValue: UInt64(a[0]))
+                    let export: FragmentSymbol<UInt32>
+                    let outputs: (address: UInt32, kind: UInt32)
+                    // Graphite judges the connection before any guest name is read.
+                    _ = try fragments.countSymbols(connection)
+                    if symbol.symbol == "FindSymbol" {
+                        let name = try GuestStringConversion.pascal(at: a[1], read: readGuest)
+                        export = try fragments.findSymbol(connection, name: name)
+                        outputs = (a[2], a[3])
+                    } else {
+                        // GetIndSymbol(connection, index, name, address, class): zero-based.
+                        export = try fragments.symbol(connection, index: Int(Int32(bitPattern: a[1])))
+                        try Coding.write(a[2], bytes: export.name.lengthPrefixed, using: writeGuest)
+                        outputs = (a[3], a[4])
+                    }
+                    try Coding.write(outputs.address, bytes: Coding.word(export.address), using: writeGuest)
+                    try Coding.write(outputs.kind, bytes: [export.kind.rawValue], using: writeGuest)
                 }
                 frame.returnGPR = 0
             } catch let fault as ToolboxMemoryFault {
@@ -108,6 +146,27 @@ struct ToolboxRuntime {
             } catch let error as MacError {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             } catch { return false }
+        case "EqualString", "RelString":
+            // Graphite owns the comparison; Boolean arguments are their low bytes.
+            guard let readGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(4)) }
+            do {
+                let first = try GuestStringConversion.pascal(at: a[0], read: readGuest)
+                let second = try GuestStringConversion.pascal(at: a[1], read: readGuest)
+                let caseSensitive = UInt8(truncatingIfNeeded: a[2]) != 0
+                let diacriticSensitive = UInt8(truncatingIfNeeded: a[3]) != 0
+                if symbol.symbol == "EqualString" {
+                    frame.returnGPR = TextUtilities.equalString(first, second, caseSensitive: caseSensitive,
+                                                                diacriticSensitive: diacriticSensitive) ? 1 : 0
+                } else {
+                    let order = TextUtilities.relString(first, second, caseSensitive: caseSensitive,
+                                                        diacriticSensitive: diacriticSensitive)
+                    frame.returnGPR = UInt32(bitPattern: Int32(order))
+                }
+            } catch {
+                guestMemoryFault = error
+                return false
+            }
         case "GetCurrentISA":
             frame.returnGPR = 1
         case "NewRoutineDescriptor":
@@ -115,7 +174,7 @@ struct ToolboxRuntime {
             let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
             guard UInt8(truncatingIfNeeded: a[2]) == 1 else { return false }
             if a[0] == 0 { frame.returnGPR = 0; break }
-            let pointer = heap.newPointer(size: Int32(GuestRoutineDescriptor.byteCount), clear: false, write: writeGuest)
+            let pointer = heap.newPointer(size: Int32(GuestRoutineDescriptor.byteCount), clear: false)
             frame.returnGPR = pointer
             if pointer != 0 {
                 guard writeGuest(pointer, GuestRoutineDescriptor.bytes(vector: a[0], procInfo: a[1])) else {
@@ -206,7 +265,7 @@ struct ToolboxRuntime {
             if resourceHandles.values.contains(handle) {
                 if symbol.symbol == "ReleaseResource" {
                     guard let writeGuest else { return false }
-                    heap.disposeHandle(handle, write: writeGuest)
+                    heap.disposeHandle(handle)
                 }
                 if heap.memoryFault == nil {
                     resourceHandles = resourceHandles.filter { $0.value != handle }
@@ -295,16 +354,16 @@ struct ToolboxRuntime {
         case "MaxApplZone":
             heap.maximizeApplicationZone()
         case "MoreMasters":
-            guard let writeGuest else { return false }
-            heap.moreMasters(write: writeGuest)
+            heap.moreMasters()
         case "NewPtr", "NewPtrClear", "NewHandle", "NewHandleClear", "NewEmptyHandle":
             guard let writeGuest else { return false }
             let size = withUnsafeBytes(of: frame.gpr) { Int32(bitPattern: $0.bindMemory(to: UInt32.self)[0]) }
             if symbol.symbol == "NewPtr" || symbol.symbol == "NewPtrClear" {
-                frame.returnGPR = heap.newPointer(size: size, clear: symbol.symbol == "NewPtrClear", write: writeGuest)
+                frame.returnGPR = heap.newPointer(size: size, clear: symbol.symbol == "NewPtrClear")
+            } else if symbol.symbol == "NewEmptyHandle" {
+                frame.returnGPR = heap.newEmptyHandle()
             } else {
-                frame.returnGPR = heap.newHandle(size: symbol.symbol == "NewEmptyHandle" ? 0 : size,
-                                               clear: symbol.symbol == "NewHandleClear", write: writeGuest)
+                frame.returnGPR = heap.newHandle(size: size, clear: symbol.symbol == "NewHandleClear")
             }
         case "DisposePtr", "DisposPtr", "DisposeHandle", "DisposHandle", "GetPtrSize", "GetHandleSize":
             let address = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
@@ -314,13 +373,46 @@ struct ToolboxRuntime {
                 if heap.lastError == 0 { routineDescriptors.remove(address) }
             case "DisposeHandle", "DisposHandle":
                 guard let writeGuest else { return false }
-                heap.disposeHandle(address, write: writeGuest)
+                heap.disposeHandle(address)
                 if heap.memoryFault == nil, heap.lastError == 0 {
                     resourceHandles = resourceHandles.filter { $0.value != address }
                 }
             case "GetPtrSize": frame.returnGPR = UInt32(bitPattern: heap.pointerSize(address))
             default: frame.returnGPR = UInt32(bitPattern: heap.handleSize(address))
             }
+        case "SetHandleSize", "SetPtrSize", "ReallocateHandle", "ReallocHandle", "HSetState":
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            let size = Int32(bitPattern: a[1])
+            switch symbol.symbol {
+            case "SetHandleSize": heap.setHandleSize(a[0], size)
+            case "SetPtrSize": heap.setPointerSize(a[0], size)
+            case "HSetState": heap.setState(a[0], UInt8(truncatingIfNeeded: a[1]))
+            default: heap.reallocateHandle(a[0], size)
+            }
+        case "HLock", "HUnlock", "HPurge", "HNoPurge", "HSetRBit", "HClrRBit", "EmptyHandle":
+            let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            switch symbol.symbol {
+            case "HLock": heap.update(handle, setting: .locked)
+            case "HUnlock": heap.update(handle, clearing: .locked)
+            case "HPurge": heap.update(handle, setting: .purgeable)
+            case "HNoPurge": heap.update(handle, clearing: .purgeable)
+            case "HSetRBit": heap.update(handle, setting: .resource)
+            case "HClrRBit": heap.update(handle, clearing: .resource)
+            default: heap.emptyHandle(handle)
+            }
+        case "HGetState":
+            let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            frame.returnGPR = UInt32(heap.state(handle))
+        case "RecoverHandle":
+            let pointer = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            frame.returnGPR = heap.recoverHandle(pointer)
+        case "CompactMem":
+            frame.returnGPR = heap.compact()
+        case "PurgeMem":
+            let size = withUnsafeBytes(of: frame.gpr) { Int32(bitPattern: $0.bindMemory(to: UInt32.self)[0]) }
+            heap.purge(needing: size)
+        case "MaxBlock":
+            frame.returnGPR = heap.largestBlock
         case "MemError":
             frame.returnGPR = UInt32(bitPattern: Int32(heap.lastError))
         case "FreeMem":
@@ -435,12 +527,6 @@ struct ToolboxRuntime {
             quickDraw.currentPort = nil
             quickDraw.currentDevice = quickDraw.mainDevice
             quickDraw.random = QuickDrawRandom(seed: 1)
-        case "TickCount":
-            frame.returnGPR = ticks()
-        case "GetDblTime":
-            frame.returnGPR = SystemClock.doubleClickTicks
-        case "GetCaretTime":
-            frame.returnGPR = SystemClock.caretBlinkTicks
         case "InitCursor":
             quickDraw.cursor.initialize()
         case "HideCursor":
@@ -464,6 +550,39 @@ struct ToolboxRuntime {
         return true
     }
 
+    /// GetSharedLibrary(libName, archType, loadFlags, &connID, &mainAddr, errName), with
+    /// Graphite deciding the result. False leaves the call unsupported: a request Graphite
+    /// answers by asking the host to prepare a fragment, which BlueBox can't yet do.
+    private mutating func getSharedLibrary(_ a: [UInt32], read: (UInt32, Int) -> [UInt8]?,
+                                           write: (UInt32, [UInt8]) -> Bool) throws -> Bool {
+        typealias Coding = GuestAppleEventDescriptors
+        let name = try GuestStringConversion.pascal(at: a[0], read: read)
+        let architecture = FourCharCode(a[1])
+        let request: CodeFragmentRegistry<UInt32>.LibraryRequest
+        do {
+            if a[2] == 2 {
+                // kFindCFrag: an existing connection, without a new reference.
+                let (id, main) = try fragments.sharedLibrary(name: name, architecture: architecture, retain: false)
+                request = .connected(id, main)
+            } else {
+                request = try fragments.getSharedLibrary(name: name, architecture: architecture, loadFlags: a[2])
+            }
+        } catch {
+            // Inside Macintosh: errName names the fragment that couldn't be found.
+            if error.code == -2804, a[5] != 0 { try Coding.write(a[5], bytes: name.lengthPrefixed, using: write) }
+            throw error
+        }
+        switch request {
+        case let .connected(id, main):
+            try Coding.write(a[3], bytes: Coding.word(UInt32(truncatingIfNeeded: id.rawValue)), using: write)
+            try Coding.write(a[4], bytes: Coding.word(main ?? 0), using: write)
+            return true
+        case let .preparePrivateCopy(ticket, _), let .prepareLibrary(ticket, _, _):
+            try? fragments.cancelPreparation(ticket)
+            return false
+        }
+    }
+
     /// Keep one loaded guest handle per application resource until release or detach.
     private mutating func loadResource(_ key: GuestResourceKey, write: (UInt32, [UInt8]) -> Bool) -> UInt32 {
         if let handle = resourceHandles[key] {
@@ -473,7 +592,7 @@ struct ToolboxRuntime {
         do throws(MacError) {
             guard let resources else { throw MacError.resourceNotFound }
             let bytes = try resources.bytes(type: key.type, id: key.id)
-            let handle = heap.loadedHandle(bytes: bytes, write: write)
+            let handle = heap.loadedHandle(bytes: bytes)
             guard handle != 0 else {
                 lastResourceError = heap.lastError == 0 ? -108 : Int32(heap.lastError)
                 return 0
@@ -525,12 +644,28 @@ extension ToolboxRuntime {
                                             write: (UInt32, [UInt8]) -> Bool) {
         defer { callbackRecords = nil; appleEventCallbackActive = false }
         guard let records = callbackRecords else { return }
-        for address in [records, records + 8] {
-            do { try appleEventDescriptors.dispose(at: address, heap: &heap, read: read, write: write) }
-            catch let fault as ToolboxMemoryFault { guestMemoryFault = fault }
-            catch { /* A guest may already have disposed a borrowed descriptor. */ }
+        withGuestMemory(read: read, write: write) { runtime in
+            for address in [records, records + 8] {
+                do { try runtime.appleEventDescriptors.dispose(at: address, heap: &runtime.heap, read: read, write: write) }
+                catch let fault as ToolboxMemoryFault { runtime.guestMemoryFault = fault }
+                catch { /* A guest may already have disposed a borrowed descriptor. */ }
+            }
+            runtime.heap.disposePointer(records)
         }
-        heap.disposePointer(records)
+    }
+
+    /// Lends Graphite's heap the guest memory closures for the length of `body`, outside a dispatch.
+    private mutating func withGuestMemory(read: (UInt32, Int) -> [UInt8]?, write: (UInt32, [UInt8]) -> Bool,
+                                          _ body: (inout ToolboxRuntime) -> Void) {
+        withoutActuallyEscaping(read) { read in
+            withoutActuallyEscaping(write) { write in
+                let outer = (heap.memory.reader, heap.memory.writer)
+                heap.memory.reader = read
+                heap.memory.writer = write
+                defer { (heap.memory.reader, heap.memory.writer) = outer }
+                body(&self)
+            }
+        }
     }
 
     private mutating func dispatchAppleEvent(_ name: String, frame: inout MORAInvocationFrame,
@@ -657,7 +792,7 @@ extension ToolboxRuntime {
             deliveredAppleEventRecord = nil
             let event = AppleEvent(eventClass: AppleEvent.Core.eventClass, eventID: AppleEvent.Core.openApplication)
             guard let handler = appleEventHandlers.handler(for: event) else { throw MacError.eventNotHandled }
-            let records = heap.newPointer(size: 16, clear: true, write: write)
+            let records = heap.newPointer(size: 16, clear: true)
             if let fault = heap.memoryFault { throw fault }
             guard records != 0 else { throw MacError(Int32(heap.lastError)) }
             do {

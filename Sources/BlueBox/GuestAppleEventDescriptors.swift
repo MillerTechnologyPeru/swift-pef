@@ -53,13 +53,13 @@ struct GuestAppleEventDescriptors {
             try Self.write(address, bytes: Self.word(value.type.rawValue) + Self.word(0), using: write)
             return
         }
-        let handle = heap.loadedHandle(bytes: value.bytes, write: write)
+        let handle = heap.loadedHandle(bytes: value.bytes)
         if let fault = heap.memoryFault { throw fault }
         guard handle != 0 else { throw MacError(Int32(heap.lastError)) }
         do {
             try Self.write(address, bytes: Self.word(value.type.rawValue) + Self.word(handle), using: write)
         } catch {
-            heap.disposeHandle(handle, write: write)
+            heap.disposeHandle(handle)
             throw error
         }
         values[handle] = Value(descriptor: value, generation: heap.handleGeneration(handle))
@@ -73,7 +73,7 @@ struct GuestAppleEventDescriptors {
         // Validate the output before releasing ownership, so a protected record stays live.
         try Self.write(address, bytes: Self.word(DescriptorType.null.rawValue) + Self.word(0), using: write)
         if handle != 0 {
-            heap.disposeHandle(handle, write: write)
+            heap.disposeHandle(handle)
             if let fault = heap.memoryFault { throw fault }
             values.removeValue(forKey: handle)
         }

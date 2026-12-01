@@ -2,6 +2,8 @@
 #define CMORA_MORA_H
 
 #include <stdint.h>
+#include <stddef.h>
+#include "mora_offsets.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -23,14 +25,40 @@ typedef struct MORAInvocationFrame {
     double   returnFPR;     // f1 floating-point return value
 } MORAInvocationFrame;
 
-/// Guest-to-Host assembly entry point placed into synthetic import TVectors
-extern void mora_to_sysv_thunk(void);
+typedef void (*MORADispatchFunction)(uint32_t symbolIndex, MORAInvocationFrame *frame, void *context);
 
-/// Host-to-Guest assembly helper to invoke a guest TVector from Swift
-extern void sysv_to_mora_call(const MORATVector *tvector, MORAInvocationFrame *frame);
+typedef enum MORAStatus {
+    MORA_STATUS_SUCCESS = 0,
+    MORA_STATUS_UNAVAILABLE = 1,
+    MORA_STATUS_INVALID_ARGUMENT = 2,
+    MORA_STATUS_HOST_ERROR = 3,
+    MORA_STATUS_STOPPED = 4
+} MORAStatus;
 
-/// Swift C-ABI dispatcher invoked by mora_to_sysv_thunk
-extern void swift_dispatch_cfm_call(uint32_t symbolIndex, MORAInvocationFrame *frame);
+/// Nonzero only on big-endian Linux PPC32. Returns zero on all other targets.
+uintptr_t mora_import_thunk_address(void);
+
+/// Publish newly written instructions before executing them. Does not change page permissions.
+void mora_flush_instruction_cache(void *address, size_t byteCount);
+
+/// Request return from the innermost active native call after its dispatcher returns.
+/// No guest instructions after that import execute. The dispatcher must still return normally.
+/// Returns INVALID_ARGUMENT outside a native call on the current thread, UNAVAILABLE elsewhere.
+MORAStatus mora_request_stop(void);
+
+#define MORA_IMPORT_STUB_SIZE 64
+/// Encode a big-endian raw-code import stub. The caller publishes/seals it after writing.
+/// The stub preserves guest r2 and LR while forwarding to the import thunk with symbolIndex.
+MORAStatus mora_write_import_stub(void *destination, size_t byteCount,
+                                  uint32_t thunkAddress, uint32_t symbolIndex);
+
+/// Invoke register-only MORA arguments on the calling thread's stack.
+/// Native entries are serialized; same-thread nested callbacks are supported.
+/// The dispatcher must return normally: no unwinding, longjmp, or signal-handler entry.
+/// callerSP is output, identifying the MORA linkage/argument area used for this call.
+/// Additional stack arguments, vector arguments, and fault containment are not provided.
+MORAStatus mora_call(const MORATVector *tvector, MORAInvocationFrame *frame,
+                     MORADispatchFunction dispatch, void *context);
 
 // Classic Mac OS Toolbox structs require 2-byte (mac68k) alignment
 #pragma pack(push, 2)

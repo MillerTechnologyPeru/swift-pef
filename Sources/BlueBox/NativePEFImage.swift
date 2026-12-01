@@ -1,0 +1,173 @@
+import CMORA
+import PEFKit
+
+/// Owns a relocated image whose guest addresses are actual Linux PPC32 pointers.
+/// Preparation does not enter guest code or install Toolbox behavior.
+final class NativePEFImage {
+    private final class Section {
+        let mapping: MappedPEFSection
+        let address: UInt32
+        let length: Int
+
+        init(length: Int, kind: PEFSectionKind, alignment: Int) throws {
+            self.mapping = try MappedPEFSection(byteCount: length, kind: kind,
+                                                executable: kind == .code, alignment: alignment)
+            guard let address = UInt32(exactly: UInt(bitPattern: mapping.baseAddress)),
+                  UInt64(address) + UInt64(length) <= 1 << 32 else {
+                throw BlueBoxError.guestLayoutTooLarge
+            }
+            self.address = address
+            self.length = length
+        }
+
+        func contains(_ address: UInt32, count: Int) -> Bool {
+            count >= 0 && address >= self.address
+                && UInt64(address) + UInt64(count) <= UInt64(self.address) + UInt64(length)
+        }
+    }
+
+    private let sections: [Section]
+    private let vectors: Section
+    private let importCode: Section
+    let entries: PEFEntryPoints
+    let imports: [GuestImport]
+
+    /// Data/TOC imports must be supplied by their owner. Required unsupported imports fail
+    /// through PEFKit; missing weak imports resolve to zero. Raw code/glue imports use
+    /// executable stubs, while TVector imports use read-only transition records.
+    init(bytes: UnsafeRawBufferPointer,
+         resolveData: (GuestImport) -> UInt32? = { _ in nil }) throws {
+        guard UInt.bitWidth == 32, mora_import_thunk_address() != 0 else {
+            throw BlueBoxError.nativeExecutionUnavailable
+        }
+        let container = try PEFContainer(bytes: bytes)
+        guard let loader = try container.loaderSection() else {
+            throw BlueBoxError.missingEntry("loader")
+        }
+        var sections: [Section] = []
+        for index in 0..<Int(container.header.instSectionCount) {
+            let section = try container.section(at: index)
+            guard section.kind != .executableData else {
+                throw BlueBoxError.unsupportedNativeSection(section.kind)
+            }
+            guard let length = Int(exactly: section.totalLength),
+                  let alignment = Int(exactly: UInt64(1) << section.alignment) else {
+                throw BlueBoxError.guestLayoutTooLarge
+            }
+            sections.append(try Section(length: length, kind: section.kind, alignment: alignment))
+        }
+        let count = UInt64(loader.info.totalImportedSymbolCount)
+        guard let vectorLength = Int(exactly: count * 8),
+              let codeLength = Int(exactly: count * UInt64(MORA_IMPORT_STUB_SIZE)) else {
+            throw BlueBoxError.guestLayoutTooLarge
+        }
+        let vectors = try Section(length: vectorLength, kind: .constant, alignment: 8)
+        let importCode = try Section(length: codeLength, kind: .code, alignment: 16)
+        var addresses = [UInt32](repeating: 0, count: Int(count))
+        var imports: [GuestImport] = []
+        var libraryNames: [UInt32: String] = [:]
+        try addresses.withUnsafeMutableBufferPointer { addresses in
+            try loader.resolveImports(into: addresses, resolveLibrary: { (library, name) throws(PEFError) in
+                libraryNames[library.nameOffset] = String(decoding: name, as: UTF8.self)
+                return library.nameOffset
+            }, resolveSymbol: { (library, symbol, name) throws(PEFError) in
+                guard let symbolClass = symbol.symbolClass else { throw .malformedLoaderSection }
+                let imported = GuestImport(library: libraryNames[library] ?? "?",
+                                           symbol: String(decoding: name, as: UTF8.self),
+                                           symbolClass: symbolClass)
+                switch symbolClass {
+                case .tVector:
+                    let index = UInt32(imports.count)
+                    let offset = Int(index) * 8
+                    vectors.mapping.baseAddress.storeBytes(of: UInt32(mora_import_thunk_address()).bigEndian,
+                                                           toByteOffset: offset, as: UInt32.self)
+                    vectors.mapping.baseAddress.storeBytes(of: index.bigEndian,
+                                                           toByteOffset: offset + 4, as: UInt32.self)
+                    imports.append(imported)
+                    return vectors.address + UInt32(offset)
+                case .data, .toc:
+                    return resolveData(imported)
+                case .code, .glue:
+                    let index = UInt32(imports.count)
+                    let offset = Int(index) * Int(MORA_IMPORT_STUB_SIZE)
+                    guard mora_write_import_stub(importCode.mapping.baseAddress + offset,
+                        Int(MORA_IMPORT_STUB_SIZE), UInt32(mora_import_thunk_address()), index) == MORA_STATUS_SUCCESS else {
+                        throw .invalidSectionLayout
+                    }
+                    imports.append(imported)
+                    return importCode.address + UInt32(offset)
+                }
+            })
+        }
+        let allocations = sections.map { section in
+            PEFSectionAllocation(guestAddress: section.address,
+                                 bytes: UnsafeMutableRawBufferPointer(start: section.mapping.baseAddress,
+                                                                      count: section.length))
+        }
+        var scratch = [UInt32](repeating: 0, count: sections.count)
+        let entries = try allocations.withUnsafeBufferPointer { allocations in
+            try addresses.withUnsafeBufferPointer { addresses in
+                try scratch.withUnsafeMutableBufferPointer { scratch in
+                    try container.prepare(sections: allocations, importedAddresses: addresses,
+                                          relocationScratch: scratch)
+                }
+            }
+        }
+        self.sections = sections
+        self.vectors = vectors
+        self.importCode = importCode
+        self.entries = entries
+        self.imports = imports
+        // Validate every declared entry before making any section executable.
+        for address in [entries.main, entries.initialize, entries.terminate].compactMap({ $0 }) {
+            _ = try transitionVector(at: address)
+        }
+        for section in sections {
+            switch section.mapping.kind {
+            case .code: try section.mapping.sealExecutable()
+            case .constant: try section.mapping.sealReadOnly()
+            default: break
+            }
+        }
+        try vectors.mapping.sealReadOnly()
+        try importCode.mapping.sealExecutable()
+    }
+
+    func transitionVector(for entry: BlueBoxEntry) throws -> MORATVector {
+        let address: UInt32?
+        switch entry {
+        case .main: address = entries.main
+        case .initialize: address = entries.initialize
+        case .terminate: address = entries.terminate
+        }
+        guard let address else { throw BlueBoxError.missingEntry(entry.rawValue) }
+        return try transitionVector(at: address)
+    }
+
+    /// Additional regions (such as owner-supplied data imports) remain borrowed from their owner.
+    func memoryAccess(additionalRegions: [NativeMemoryRegion] = []) throws -> NativeGuestMemory {
+        let mapped = (sections + [vectors, importCode]).filter { $0.length > 0 }.map { section in
+            NativeMemoryRegion(address: section.address,
+                               bytes: UnsafeMutableRawBufferPointer(start: section.mapping.baseAddress,
+                                                                    count: section.length),
+                               writable: section.mapping.kind != .code && section.mapping.kind != .constant,
+                               executable: section.mapping.kind == .code)
+        }
+        return try NativeGuestMemory(regions: mapped + additionalRegions, retaining: self)
+    }
+
+    private func transitionVector(at address: UInt32) throws -> MORATVector {
+        guard address & 3 == 0,
+              let section = sections.first(where: { $0.contains(address, count: 8) }) else {
+            throw BlueBoxError.invalidEntryVector(address)
+        }
+        let pointer = section.mapping.baseAddress + Int(address - section.address)
+        let code = UInt32(bigEndian: pointer.loadUnaligned(as: UInt32.self))
+        let toc = UInt32(bigEndian: pointer.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
+        guard code & 3 == 0,
+              sections.contains(where: { $0.mapping.kind == .code && $0.contains(code, count: 4) }) else {
+            throw BlueBoxError.invalidEntryVector(address)
+        }
+        return MORATVector(codeAddress: code, tocAddress: toc)
+    }
+}

@@ -23,6 +23,14 @@ import PackageDescription
 // Tested synchronous parameter-block reads preserve packed IOParam fields and checked guest output.
 // Tested CFM symbol lookup exposes the prepared application's relocated export metadata.
 // The interpreted execution backend is excluded when targeting 32-bit PowerPC.
+// Native section mapping tests cover writable preparation, alignment, and executable sealing.
+// Native image preparation owns actual PPC32 mappings and relocated import vectors, with synthetic PEF tests.
+// Native import dispatch requests a normal host return for unsupported calls.
+// Native memory callbacks validate complete registered ranges and write permissions.
+// Native launch owns CFM context storage; lifecycle tests verify initialization before main.
+// Native and interpreted clock imports marshal to the same Graphite services (validated at 4a900c3).
+// Native callbacks validate TVectors and supported Mixed Mode descriptors before entry.
+// Native code/glue imports use sealed PPC32 forwarding stubs that preserve guest TOC state.
 // PEFKit is Foundation-free. CResourceIO isolates platform xattr calls from the format parsers.
 // Embedded Swift is not enabled or validated yet; it also needs BinaryParsingEmbedded.
 
@@ -45,12 +53,15 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/PureSwift/Graphite.git", branch: "master"),
-        .package(url: "https://github.com/apple/swift-binary-parsing.git", .upToNextMinor(from: "0.0.4"))
+        .package(url: "https://github.com/PureSwift/swift-binary-parsing.git", branch: "main")
     ],
     targets: [
+        .target(name: "CMORATestSupport", path: "Tests/CMORATestSupport", publicHeadersPath: "include"),
+        .testTarget(name: "CMORATests", dependencies: ["CMORA", "CMORATestSupport"]),
         .target(
             name: "CMORA",
-            publicHeadersPath: "include"
+            publicHeadersPath: "include",
+            linkerSettings: [.linkedLibrary("pthread", .when(platforms: [.linux]))]
         ),
         .target(
             name: "CMusashi",
@@ -81,7 +92,8 @@ let package = Package(
                 "PPC32Core",
                 "CMORA",
                 "CMusashi",
-                .product(name: "Graphite", package: "Graphite")
+                .product(name: "Graphite", package: "Graphite"),
+                .product(name: "GraphiteMemory", package: "Graphite")
             ]
         ),
         .testTarget(

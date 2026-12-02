@@ -75,6 +75,12 @@ struct GuestHeap {
         if let fault = memory.fault { memoryFault = memoryFault ?? fault }
     }
 
+    /// ReserveMem: the heap is one fixed zone, so a block that the largest free block can hold is
+    /// already reserved, and a larger one is memFullErr.
+    mutating func reserve(_ size: Int32) {
+        lastError = size > Int32(clamping: largestBlock) ? Int16(truncatingIfNeeded: MacError.memoryFull.code) : 0
+    }
+
     /// A call that can't fail, MemError's noErr.
     mutating func clearError() { lastError = 0 }
 

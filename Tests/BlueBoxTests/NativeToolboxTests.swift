@@ -1,0 +1,89 @@
+import CMORA
+import Testing
+@testable import BlueBox
+
+/// The native path reaches the same ToolboxRuntime as the emulated one, through NativeGuestMemory.
+@Suite struct NativeToolboxTests {
+    /// Guest memory over host buffers placed at the Toolbox's fixed guest addresses.
+    private final class Buffers {
+        let regions: [NativeMemoryRegion]
+        let storage: [UnsafeMutableRawBufferPointer]
+
+        init() {
+            let layout: [(UInt32, Int)] = [
+                (GuestQuickDrawGlobals.address, Int(GuestQuickDrawGlobals.byteCount)),
+                (GuestWindowManager.address, Int(GuestWindowManager.byteCount)),
+                (GuestHeap.address, 1 << 16),
+            ]
+            storage = layout.map { _, count in
+                let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: count, alignment: 16)
+                buffer.initializeMemory(as: UInt8.self, repeating: 0)
+                return buffer
+            }
+            regions = zip(layout, storage).map { NativeMemoryRegion(address: $0.0, bytes: $1, writable: true) }
+        }
+
+        deinit { storage.forEach { $0.deallocate() } }
+    }
+
+    private func call(_ toolbox: inout NativeToolbox, _ name: String, _ arguments: [UInt32],
+                      memory: NativeGuestMemory) -> UInt32 {
+        var frame = MORAInvocationFrame()
+        withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+            let registers = bytes.bindMemory(to: UInt32.self)
+            for (index, value) in arguments.enumerated() { registers[index] = value }
+        }
+        #expect(toolbox.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector),
+                                 frame: &frame, memory: memory), "\(name)")
+        return frame.returnGPR
+    }
+
+    @Test func toolboxCallsReachGraphiteThroughNativeMemory() throws {
+        let buffers = Buffers()
+        let memory = try NativeGuestMemory(regions: buffers.regions)
+        var toolbox = NativeToolbox()
+        let handle = call(&toolbox, "NewHandleClear", [8], memory: memory)
+        #expect(handle >= GuestHeap.address)
+        #expect(call(&toolbox, "GetHandleSize", [handle], memory: memory) == 8)
+        // The master pointer is in the guest's memory, as the guest reads it.
+        let block = memory.read(at: handle, count: 4)!.reduce(0) { $0 << 8 | UInt32($1) }
+        #expect(block >= GuestHeap.address)
+        #expect(memory.read(at: block, count: 8) == [UInt8](repeating: 0, count: 8))
+        // GetKeys writes the key map through the same memory.
+        _ = call(&toolbox, "GetKeys", [GuestHeap.address + 0x1000], memory: memory)
+        #expect(memory.read(at: GuestHeap.address + 0x1000, count: 16) == [UInt8](repeating: 0, count: 16))
+        #expect(toolbox.runtime.handledImportCount == 3)
+        #expect(toolbox.runtime.guestMemoryFault == nil)
+    }
+
+    @Test func memoryOutsideTheMappedRegionsFaults() throws {
+        let buffers = Buffers()
+        let memory = try NativeGuestMemory(regions: buffers.regions)
+        var toolbox = NativeToolbox()
+        var frame = MORAInvocationFrame()
+        withUnsafeMutableBytes(of: &frame.gpr) { $0.bindMemory(to: UInt32.self)[0] = 0x6000_0000 }
+        #expect(toolbox.dispatch(GuestImport(library: "InterfaceLib", symbol: "GetKeys", symbolClass: .tVector),
+                                 frame: &frame, memory: memory) == false)
+    }
+
+    @Test func qdIsTheQuickDrawGlobals() {
+        #expect(NativeToolbox.resolveData(GuestImport(library: "InterfaceLib", symbol: "qd", symbolClass: .data))
+                == GuestQuickDrawGlobals.address)
+        // Other InterfaceLib data points at a zero page; other libraries' data is left unresolved.
+        #expect(NativeToolbox.resolveData(GuestImport(library: "InterfaceLib", symbol: "CallComponentUPP", symbolClass: .data))
+                == NativeToolboxMemory.unresolvedDataAddress)
+        #expect(NativeToolbox.resolveData(GuestImport(library: "Other", symbol: "x", symbolClass: .data)) == nil)
+    }
+}
+
+@Suite struct NativeToolboxMemoryTests {
+    @Test func mapsTheFixedRegionsOrRefusesToMoveThem() throws {
+        // An address this process already uses makes the launch fail; one that is free is mapped exactly.
+        guard let memory = try? NativeToolboxMemory() else { return }
+        #expect(memory.regions.map(\.address).contains(GuestHeap.address))
+        let heap = try #require(memory.regions.first { $0.address == GuestHeap.address })
+        heap.bytes.storeBytes(of: 0x5A, as: UInt8.self)
+        #expect(heap.bytes[0] == 0x5A)
+        #expect(memory.screenPixels == UnsafeMutableRawPointer(bitPattern: UInt(GuestQuickDrawGlobals.screenAddress)))
+    }
+}

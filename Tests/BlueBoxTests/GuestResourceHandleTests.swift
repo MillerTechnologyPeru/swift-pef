@@ -172,4 +172,12 @@ import Testing
         // The application's resource file number is the file the runtime opened first.
         #expect(call("LMGetCurApRefNum", [], runtime: &runtime, write: write) == call("CurResFile", [], runtime: &runtime, write: write))
     }
+
+    @Test func getDCtlEntryGivesNilForEveryUnitWithNoDriver() throws {
+        var runtime = try runtime()
+        let write = { (_: UInt32, _: [UInt8]) in true }
+        for number in [UInt32(0xFFFF), 0xFFC0, 0xFFA0, 0, 5] {
+            #expect(call("GetDCtlEntry", [number], runtime: &runtime, write: write) == 0)
+        }
+    }
 }

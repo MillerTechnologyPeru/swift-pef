@@ -45,6 +45,7 @@ struct ToolboxRuntime {
     private var traps = GuestTrapTable()
     private var processes: ProcessManager
     private var currentZone: UInt32?
+    private var curApNamePointer: UInt32?
     private var growZoneProcedure: UInt32 = 0
     private var appleEventDescriptors = GuestAppleEventDescriptors()
     private var launchEventAvailable = true
@@ -460,15 +461,19 @@ struct ToolboxRuntime {
             heap.reserve(withUnsafeBytes(of: frame.gpr) { Int32(bitPattern: $0.bindMemory(to: UInt32.self)[0]) })
         case "MoreMasters":
             heap.moreMasters()
-        case "NewPtr", "NewPtrClear", "NewHandle", "NewHandleClear", "NewEmptyHandle":
+        case "NewPtr", "NewPtrClear", "NewHandle", "NewHandleClear", "NewEmptyHandle",
+             "NewPtrSys", "NewPtrSysClear", "NewHandleSys", "NewHandleSysClear":
             guard let writeGuest else { return false }
             let size = withUnsafeBytes(of: frame.gpr) { Int32(bitPattern: $0.bindMemory(to: UInt32.self)[0]) }
-            if symbol.symbol == "NewPtr" || symbol.symbol == "NewPtrClear" {
-                frame.returnGPR = heap.newPointer(size: size, clear: symbol.symbol == "NewPtrClear")
-            } else if symbol.symbol == "NewEmptyHandle" {
+            // BlueBox has the one heap, so a block "in the system zone" is made in it.
+            let name = symbol.symbol.replacingOccurrences(of: "Sys", with: "")
+            let clear = name.hasSuffix("Clear")
+            if name.hasPrefix("NewPtr") {
+                frame.returnGPR = heap.newPointer(size: size, clear: clear)
+            } else if name == "NewEmptyHandle" {
                 frame.returnGPR = heap.newEmptyHandle()
             } else {
-                frame.returnGPR = heap.newHandle(size: size, clear: symbol.symbol == "NewHandleClear")
+                frame.returnGPR = heap.newHandle(size: size, clear: clear)
             }
         case "DisposePtr", "DisposPtr", "DisposeHandle", "DisposHandle", "GetPtrSize", "GetHandleSize":
             let address = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
@@ -692,6 +697,27 @@ struct ToolboxRuntime {
             // Only a trap the table made an address for can be called; anything else is a real callback.
             guard let trap = traps.trap(at: a[0]), trap.isServed else { return false }
             frame.returnGPR = 0
+        case "LMGetCurApName":
+            // CurApName is a Str31 in low memory: made once in the heap, with the application's name.
+            guard let writeGuest else { return false }
+            if curApNamePointer == nil {
+                let pointer = heap.newPointer(size: 32, clear: true)
+                guard pointer != 0 else { frame.returnGPR = 0; break }
+                let name = (try? processes.information(for: .current))?.name.lengthPrefixed ?? [0]
+                guard writeGuest(pointer, Array(name.prefix(32))) else {
+                    guestMemoryFault = ToolboxMemoryFault(address: pointer, write: true)
+                    return false
+                }
+                curApNamePointer = pointer
+            }
+            frame.returnGPR = curApNamePointer ?? 0
+        case "FindFolder":
+            // The guest's one volume is a read-only snapshot of the mounted files with no System Folder or any
+            // special folder in it, and Graphite's FindFolder gives host paths, which stay from the guest:
+            // a folder that isn't there is fnfErr, and one asked to be made is refused as a write-protected
+            // disk refuses it. The folder's outputs are left as they were.
+            let create = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[2] } & 0xff != 0
+            frame.returnGPR = UInt32(bitPattern: (create ? MacError.writeProtected : MacError.fileNotFound).code)
         case "SysBeep":
             // No sound is made: BlueBox has no speaker to drive.
             break

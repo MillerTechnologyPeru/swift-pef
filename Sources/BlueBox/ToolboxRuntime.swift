@@ -518,6 +518,20 @@ struct ToolboxRuntime {
             } else {
                 frame.returnGPR = heap.newHandle(size: size, clear: clear)
             }
+        case "NumToString", "StringToNum":
+            guard let readGuest, let writeGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            if symbol.symbol == "NumToString" {
+                let text = PascalString(Int(Int32(bitPattern: a[0])))
+                guard writeGuest(a[1], [UInt8(text.bytes.count)] + text.bytes) else { return false }
+            } else {
+                guard let length = readGuest(a[0], 1), let bytes = length[0] == 0 ? [] : readGuest(a[0] + 1, Int(length[0])) else {
+                    return false
+                }
+                let value = UInt32(bitPattern: PascalString(bytes: bytes).integerValue)
+                guard writeGuest(a[1], [UInt8(value >> 24), UInt8(truncatingIfNeeded: value >> 16),
+                                        UInt8(truncatingIfNeeded: value >> 8), UInt8(truncatingIfNeeded: value)]) else { return false }
+            }
         case "TempNewHandle", "TempDisposeHandle", "TempHLock", "TempHUnlock":
             // Temporary memory is the same heap here, so these are the plain calls with a result code
             // written through the second argument, as the real ones do.

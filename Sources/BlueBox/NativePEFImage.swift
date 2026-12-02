@@ -1,4 +1,5 @@
 import CMORA
+import Graphite
 import PEFKit
 
 /// Owns a relocated image whose guest addresses are actual Linux PPC32 pointers.
@@ -31,6 +32,10 @@ final class NativePEFImage {
     private let importCode: Section
     let entries: PEFEntryPoints
     let imports: [GuestImport]
+    /// The InterfaceLib imports at the addresses the application uses, for the Code Fragment Manager.
+    let interfaceLibExports: [FragmentSymbol<UInt32>]
+    /// The application fragment's own exports, at their actual addresses.
+    let fragmentSymbols: GuestFragmentSymbols
 
     /// Data/TOC imports must be supplied by their owner. Required unsupported imports fail
     /// through PEFKit; missing weak imports resolve to zero. Raw code/glue imports use
@@ -66,6 +71,12 @@ final class NativePEFImage {
         var addresses = [UInt32](repeating: 0, count: Int(count))
         var imports: [GuestImport] = []
         var libraryNames: [UInt32: String] = [:]
+        var interfaceLibExports: [FragmentSymbol<UInt32>] = []
+        func export(_ imported: GuestImport, at address: UInt32?, name: [UInt8]) {
+            guard imported.library == "InterfaceLib", let address,
+                  let kind = FragmentSymbol<UInt32>.Kind(rawValue: imported.symbolClass.rawValue) else { return }
+            interfaceLibExports.append(FragmentSymbol(name: PascalString(bytes: name), address: address, kind: kind))
+        }
         try addresses.withUnsafeMutableBufferPointer { addresses in
             try loader.resolveImports(into: addresses, resolveLibrary: { (library, name) throws(PEFError) in
                 libraryNames[library.nameOffset] = String(decoding: name, as: UTF8.self)
@@ -84,9 +95,12 @@ final class NativePEFImage {
                     vectors.mapping.baseAddress.storeBytes(of: index.bigEndian,
                                                            toByteOffset: offset + 4, as: UInt32.self)
                     imports.append(imported)
+                    export(imported, at: vectors.address + UInt32(offset), name: Array(name))
                     return vectors.address + UInt32(offset)
                 case .data, .toc:
-                    return resolveData(imported)
+                    let address = resolveData(imported)
+                    export(imported, at: address, name: Array(name))
+                    return address
                 case .code, .glue:
                     let index = UInt32(imports.count)
                     let offset = Int(index) * Int(MORA_IMPORT_STUB_SIZE)
@@ -95,6 +109,7 @@ final class NativePEFImage {
                         throw .invalidSectionLayout
                     }
                     imports.append(imported)
+                    export(imported, at: importCode.address + UInt32(offset), name: Array(name))
                     return importCode.address + UInt32(offset)
                 }
             })
@@ -105,6 +120,11 @@ final class NativePEFImage {
                                                                       count: section.length))
         }
         var scratch = [UInt32](repeating: 0, count: sections.count)
+        let fragmentSymbols = try allocations.withUnsafeBufferPointer { allocations in
+            try addresses.withUnsafeBufferPointer { addresses in
+                try GuestFragmentSymbols(loader: loader, sections: allocations, imports: addresses)
+            }
+        }
         let entries = try allocations.withUnsafeBufferPointer { allocations in
             try addresses.withUnsafeBufferPointer { addresses in
                 try scratch.withUnsafeMutableBufferPointer { scratch in
@@ -118,6 +138,8 @@ final class NativePEFImage {
         self.importCode = importCode
         self.entries = entries
         self.imports = imports
+        self.interfaceLibExports = interfaceLibExports
+        self.fragmentSymbols = fragmentSymbols
         // Validate every declared entry before making any section executable.
         for address in [entries.main, entries.initialize, entries.terminate].compactMap({ $0 }) {
             _ = try transitionVector(at: address)

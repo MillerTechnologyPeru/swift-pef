@@ -68,6 +68,11 @@ struct GuestHeap {
         }
     }
 
+    /// Keeps the first fault guest memory refused outside a HeapZone call, for the runner.
+    mutating func keepMemoryFault() {
+        if let fault = memory.fault { memoryFault = memoryFault ?? fault }
+    }
+
     /// The fixed application zone is already committed to its limit.
     mutating func maximizeApplicationZone() { lastError = 0 }
 

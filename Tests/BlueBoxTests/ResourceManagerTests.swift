@@ -9,8 +9,8 @@ import Graphite
         var runtime: ToolboxRuntime
         var memory: [UInt32: UInt8] = [:]
 
-        init() throws {
-            let fork = try ResourceMap.write([
+        init(fork custom: [UInt8]? = nil) throws {
+            let fork = try custom ?? ResourceMap.write([
                 (resource: Resource(type: "TEST", id: 128, name: PascalString(bytes: Array("First".utf8))), bytes: [1, 2]),
                 (resource: Resource(type: "TEST", id: 130), bytes: [3]),
                 (resource: Resource(type: "ALRT", id: 7), bytes: [4, 5, 6]),
@@ -43,6 +43,24 @@ import Graphite
     }
 
     private static let test: UInt32 = 0x5445_5354 // 'TEST'
+
+    @Test func cursorsComeFromCURSResourcesAndSetCursorCopiesOne() throws {
+        var curs = [UInt8](repeating: 0, count: 68)
+        curs[0] = 0x80          // data row 0, leftmost pixel
+        curs[32] = 0x80         // mask row 0
+        curs[67] = 3            // hot spot h
+        let fork = try ResourceMap.write([(resource: Resource(type: "CURS", id: 200), bytes: curs)])
+        var guest = try Guest(fork: fork)
+        let handle = guest.call("GetCursor", [200])
+        #expect(handle != 0)
+        #expect(guest.call("ResError", []) == 0)
+        #expect(guest.call("GetCursor", [999]) == 0)
+        #expect(Int32(bitPattern: guest.call("ResError", [])) == -192)
+        for (index, byte) in curs.enumerated() { guest.memory[0x2000 + UInt32(index)] = byte }
+        _ = guest.call("SetCursor", [0x2000])
+        #expect(guest.runtime.cursor.current.hotSpot == Point(v: 0, h: 3))
+        #expect(guest.runtime.cursor.current.data[0] == 0x8000)
+    }
 
     @Test func theApplicationsForkIsTheCurrentFile() throws {
         var guest = try Guest()

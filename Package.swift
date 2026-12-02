@@ -53,7 +53,8 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/PureSwift/Graphite.git", branch: "master"),
-        .package(url: "https://github.com/PureSwift/swift-binary-parsing.git", branch: "main")
+        .package(url: "https://github.com/PureSwift/swift-binary-parsing.git", branch: "main"),
+        .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.0")
     ],
     targets: [
         .target(name: "CMORATestSupport", path: "Tests/CMORATestSupport", publicHeadersPath: "include"),
@@ -95,7 +96,8 @@ let package = Package(
                 .product(name: "Graphite", package: "Graphite"),
                 .product(name: "GraphiteMemory", package: "Graphite"),
                 .product(name: "GraphiteMixedMode", package: "Graphite"),
-                .product(name: "GraphiteEvents", package: "Graphite")
+                .product(name: "GraphiteEvents", package: "Graphite"),
+                .product(name: "ArgumentParser", package: "swift-argument-parser")
             ]
         ),
         .testTarget(

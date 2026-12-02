@@ -710,6 +710,18 @@ struct ToolboxRuntime {
             frame.returnGPR = 3
         case "GetDefFontSize":
             frame.returnGPR = UInt32(SystemFont.nativeSize)
+        case "GetFNum":
+            guard let readGuest, let writeGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            guard let length = readGuest(a[0], 1), let bytes = length[0] == 0 ? [] : readGuest(a[0] + 1, Int(length[0])) else {
+                return false
+            }
+            // A name no font has gives 0, the system font's number.
+            let number = UInt16(bitPattern: initializeFonts().number(of: PascalString(bytes: bytes).string) ?? 0)
+            guard writeGuest(a[1], [UInt8(number >> 8), UInt8(number & 0xFF)]) else {
+                guestMemoryFault = ToolboxMemoryFault(address: a[1], write: true)
+                return false
+            }
         case "GetFontName":
             guard let writeGuest else { return false }
             let arguments = withUnsafeBytes(of: frame.gpr) { bytes in

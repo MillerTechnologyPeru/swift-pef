@@ -7,6 +7,7 @@ enum GuestRegionManager {
     static let symbols: Set<String> = [
         "NewRgn", "DisposeRgn", "SetEmptyRgn", "SetRectRgn", "RectRgn", "CopyRgn", "OffsetRgn", "InsetRgn",
         "UnionRgn", "SectRgn", "DiffRgn", "XorRgn", "EmptyRgn", "EqualRgn", "PtInRgn", "RectInRgn",
+        "OpenRgn", "CloseRgn",
     ]
 
     private static func rect(at address: UInt32, _ memory: DispatchGuestMemory) throws(MacError) -> Rect {
@@ -30,7 +31,9 @@ enum GuestRegionManager {
     }
 
     /// Returns false only for a symbol this doesn't serve; a memory fault is kept in the heap.
-    static func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap) -> Bool {
+    /// `port` is the current port, which OpenRgn and CloseRgn record in.
+    static func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
+                         port: Port? = nil) -> Bool {
         guard symbols.contains(symbol) else { return false }
         let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(5)) }
         func int16(_ value: UInt32) -> Int16 { Int16(truncatingIfNeeded: value) }
@@ -41,6 +44,12 @@ enum GuestRegionManager {
                 let handle = heap.newHandle(size: 10, clear: false)
                 if handle != 0 { try store(Region(), in: handle, &heap) }
                 frame.returnGPR = handle
+            case "OpenRgn":
+                // With no current port there is nothing to record in.
+                port?.beginRegion()
+            case "CloseRgn":
+                // Mac OS 9.2.2 gave an empty region, and no error, when none was open.
+                try store(port?.endRegion() ?? Region(), in: a[0], &heap)
             case "DisposeRgn":
                 heap.disposeHandle(a[0])
             case "SetEmptyRgn":

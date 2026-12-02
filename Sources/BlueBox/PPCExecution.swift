@@ -35,6 +35,8 @@ struct GuestPPCInvocation {
     let vector: UInt32
     let arguments: [UInt32]
     var procInfo: UInt32? = nil
+    /// The result's size in bytes (0, 1, 2 or 4) when the caller's procInfo gave it; nil is an AppleEvent handler's OSErr.
+    var resultSize: UInt8? = nil
 }
 
 enum GuestCallbackError: Error, Equatable {

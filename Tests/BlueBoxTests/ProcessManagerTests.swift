@@ -95,4 +95,13 @@ import Graphite
         guest.put(ProcessSerialNumber(high: 0x1234, low: 0x5678), at: 0x1008)
         #expect(Int32(bitPattern: guest.call("SetFrontProcess", [0x1008])) == -600)
     }
+
+    @Test func curApNameIsTheApplicationsNameInTheHeap() {
+        var guest = Guest()
+        let pointer = guest.call("LMGetCurApName", [])
+        #expect(pointer >= GuestHeap.address)
+        #expect(guest.memory[pointer] == 5 && guest.memory[pointer + 1] == UInt8(ascii: "P"))
+        // The same string each time.
+        #expect(guest.call("LMGetCurApName", []) == pointer)
+    }
 }

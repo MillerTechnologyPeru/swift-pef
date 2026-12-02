@@ -117,6 +117,26 @@ import Testing
         #expect(Int32(bitPattern: call(&toolbox, "MemError", [], memory: memory)) == -108)
     }
 
+    @Test func specialFoldersAreNotOnTheReadOnlyVolume() throws {
+        let buffers = Buffers()
+        let memory = try NativeGuestMemory(regions: buffers.regions)
+        var toolbox = NativeToolbox()
+        // FindFolder(kOnSystemDisk, 'pref', kDontCreateFolder, ...): not found; asked to create: refused.
+        #expect(Int32(bitPattern: call(&toolbox, "FindFolder", [0xffff, 0x7072_6566, 0, 0x100, 0x104], memory: memory)) == -43)
+        #expect(Int32(bitPattern: call(&toolbox, "FindFolder", [0xffff, 0x7072_6566, 1, 0x100, 0x104], memory: memory)) == -44)
+    }
+
+    @Test func systemZoneBlocksComeFromTheHeap() throws {
+        let buffers = Buffers()
+        let memory = try NativeGuestMemory(regions: buffers.regions)
+        var toolbox = NativeToolbox()
+        let pointer = call(&toolbox, "NewPtrSysClear", [16], memory: memory)
+        #expect(pointer >= GuestHeap.address)
+        #expect(call(&toolbox, "GetPtrSize", [pointer], memory: memory) == 16)
+        let handle = call(&toolbox, "NewHandleSys", [8], memory: memory)
+        #expect(call(&toolbox, "GetHandleSize", [handle], memory: memory) == 8)
+    }
+
     @Test func memoryOutsideTheMappedRegionsFaults() throws {
         let buffers = Buffers()
         let memory = try NativeGuestMemory(regions: buffers.regions)

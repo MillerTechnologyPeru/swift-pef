@@ -157,7 +157,7 @@ struct ToolboxRuntime {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             } catch { return false }
         case "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "PBReadSync", "PBRead",
-             "PBGetCatInfoSync", "PBGetCatInfo", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
+             "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
              "PBDeleteSync", "PBHDeleteSync", "FSpCreate", "FSpDirCreate", "FSpDelete", "FSpRename", "FSpCatMove",
              "FSpSetFLock", "FSpRstFLock":
             guard let readGuest, let writeGuest else { return false }
@@ -1254,6 +1254,23 @@ extension ToolboxRuntime {
             } catch {
                 if let mark { fileManager.restoreMark(param.reference, to: mark) }
                 throw error
+            }
+            frame.returnGPR = UInt32(bitPattern: outcome.result.code)
+        case "PBHGetVInfoSync", "PBGetVInfoSync":
+            // Graphite's File Manager decides which volume the call names and what it reports; the volume's
+            // description goes back through the record, and its name through ioNamePtr.
+            let param = try HVolumeParamGuestCodec.decode(Coding.read(a[0], count: HVolumeParamGuestCodec.byteCount, using: read))
+            var name: PascalString?
+            if param.volumeIndex < 0, param.namePointer != 0 {
+                let length = try Coding.read(param.namePointer, count: 1, using: read)[0]
+                name = PascalString(bytes: try Coding.read(param.namePointer, count: Int(length) + 1, using: read).dropFirst())
+            }
+            let outcome = fileManager.files.volumeInformation(param, name: name)
+            for field in try HVolumeParamGuestCodec.results(outcome.param) {
+                try Coding.write(a[0] + UInt32(field.offset), bytes: field.bytes, using: write)
+            }
+            if let found = outcome.name, param.namePointer != 0 {
+                try Coding.write(param.namePointer, bytes: found.lengthPrefixed, using: write)
             }
             frame.returnGPR = UInt32(bitPattern: outcome.result.code)
         case "PBGetCatInfoSync", "PBGetCatInfo":

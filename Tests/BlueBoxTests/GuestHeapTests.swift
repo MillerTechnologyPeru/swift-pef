@@ -121,6 +121,69 @@ import Testing
         #expect(heap.memoryFault != nil)
     }
 
+    @Test func temporaryMemoryCallsWriteTheirResultCode() {
+        var memory = [UInt32: UInt8]()
+        var runtime = ToolboxRuntime()
+        func call(_ name: String, _ arguments: [UInt32]) -> UInt32 {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                for (index, value) in arguments.enumerated() { registers[index] = value }
+            }
+            #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector),
+                                     frame: &frame, readGuest: { address, count in
+                let data = (0 ..< count).compactMap { memory[address &+ UInt32($0)] }
+                return data.count == count ? data : nil
+            }, writeGuest: { address, data in
+                for (index, byte) in data.enumerated() { memory[address &+ UInt32(index)] = byte }
+                return true
+            }), "\(name)")
+            return frame.returnGPR
+        }
+        memory[0x100] = 0xFF; memory[0x101] = 0xFF
+        let handle = call("TempNewHandle", [64, 0x100])
+        #expect(handle != 0)
+        #expect(memory[0x100] == 0 && memory[0x101] == 0)
+        #expect(call("GetHandleSize", [handle]) == 64)
+        _ = call("TempHLock", [handle, 0x100])
+        #expect(call("HGetState", [handle]) == 0x80)
+        _ = call("TempHUnlock", [handle, 0x100])
+        #expect(call("HGetState", [handle]) == 0)
+        _ = call("TempDisposeHandle", [handle, 0x100])
+        #expect(memory[0x101] == 0)
+        // More than the heap has: a NULL handle and memFullErr (-108 = 0xFF94).
+        #expect(call("TempNewHandle", [0x7000_0000, 0x100]) == 0)
+        #expect(memory[0x100] == 0xFF && memory[0x101] == 0x94)
+        // A NULL result pointer is allowed.
+        _ = call("TempNewHandle", [16, 0])
+    }
+
+    @Test func numberAndStringConversion() {
+        var memory = [UInt32: UInt8]()
+        var runtime = ToolboxRuntime()
+        func call(_ name: String, _ arguments: [UInt32]) {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                for (index, value) in arguments.enumerated() { registers[index] = value }
+            }
+            #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector),
+                                     frame: &frame, readGuest: { address, count in
+                let data = (0 ..< count).compactMap { memory[address &+ UInt32($0)] }
+                return data.count == count ? data : nil
+            }, writeGuest: { address, data in
+                for (index, byte) in data.enumerated() { memory[address &+ UInt32(index)] = byte }
+                return true
+            }), "\(name)")
+        }
+        call("NumToString", [UInt32(bitPattern: -1234), 0x100])
+        #expect((0 ..< 6).map { memory[0x100 + UInt32($0)] ?? 0 } == [5] + Array("-1234".utf8))
+        memory[0x200] = 6
+        for (index, byte) in Array(" 42abc".utf8).enumerated() { memory[0x201 + UInt32(index)] = byte }
+        call("StringToNum", [0x200, 0x300])
+        #expect((0 ..< 4).map { memory[0x300 + UInt32($0)] ?? 0xEE } == [0, 0, 0, 42])
+    }
+
     @Test func memoryManagerImportsDispatchToGraphite() {
         var memory = [UInt32: UInt8]()
         var runtime = ToolboxRuntime()

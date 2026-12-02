@@ -141,4 +141,43 @@ import Testing
         _ = call("CloseResFile", [99], runtime: &runtime, write: write)
         #expect(resError() == -193)
     }
+
+    @Test func topMapHandleIsStableAndCurMapFollowsUseResFile() throws {
+        var runtime = try runtime()
+        let write = { (_: UInt32, _: [UInt8]) in true }
+        let top = call("LMGetTopMapHndl", [], runtime: &runtime, write: write)
+        #expect(top != 0)
+        #expect(call("LMGetTopMapHndl", [], runtime: &runtime, write: write) == top)
+        let current = call("CurResFile", [], runtime: &runtime, write: write)
+        #expect(call("LMGetCurMap", [], runtime: &runtime, write: write) == current)
+        // The file number is in the map, after the header's copy and the next map's handle.
+        let master = (0 ..< 4).reduce(UInt32(0)) { $0 << 8 | UInt32(shadow.bytes[top &+ UInt32($1)] ?? 0) }
+        let number = UInt32(shadow.bytes[master &+ 20] ?? 0) << 8 | UInt32(shadow.bytes[master &+ 21] ?? 0)
+        #expect(number == current)
+        _ = call("LMSetTopMapHndl", [top], runtime: &runtime, write: write)
+        _ = call("LMSetCurMap", [current], runtime: &runtime, write: write)
+        #expect(call("CurResFile", [], runtime: &runtime, write: write) == current)
+    }
+
+    @Test func universalProcQueuesTheGuestsRoutineWithItsArgumentsAndResultSize() throws {
+        var runtime = try runtime()
+        let write = { (_: UInt32, _: [UInt8]) in true }
+        // procInfo: a long result, then a word and a long parameter.
+        let procInfo: UInt32 = 3 << 4 | 2 << 6 | 3 << 8
+        _ = call("CallUniversalProc", [0x0100_2000, procInfo, 7, 9, 0xAAAA, 0xBBBB], runtime: &runtime, write: write)
+        let taken = runtime.takeAppleEventCallback()
+        let queued = try #require(taken)
+        #expect(queued.vector == 0x0100_2000 && queued.arguments == [7, 9] && queued.resultSize == 4)
+        #expect(runtime.takeAppleEventCallback() == nil)
+        // The application's resource file number is the file the runtime opened first.
+        #expect(call("LMGetCurApRefNum", [], runtime: &runtime, write: write) == call("CurResFile", [], runtime: &runtime, write: write))
+    }
+
+    @Test func getDCtlEntryGivesNilForEveryUnitWithNoDriver() throws {
+        var runtime = try runtime()
+        let write = { (_: UInt32, _: [UInt8]) in true }
+        for number in [UInt32(0xFFFF), 0xFFC0, 0xFFA0, 0, 5] {
+            #expect(call("GetDCtlEntry", [number], runtime: &runtime, write: write) == 0)
+        }
+    }
 }

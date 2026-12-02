@@ -298,4 +298,115 @@ import Testing
         _ = call("FSpCreateResFile", [0x300, 0x4242_4564, 0x5445_5854, 0])
         #expect(Int32(bitPattern: call("ResError", [])) == -44)
     }
+
+    @Test func runtimeDescribesTheMountedVolumes() {
+        var runtime = ToolboxRuntime(files: [file])
+        var memory: [UInt32: UInt8] = [:]
+        func put(_ address: UInt32, _ bytes: [UInt8]) {
+            for (index, byte) in bytes.enumerated() { memory[address + UInt32(index)] = byte }
+        }
+        func get(_ address: UInt32, _ count: Int) -> [UInt8]? {
+            (0..<count).map { memory[address + UInt32($0)] ?? 0 }
+        }
+        func call(_ name: String, _ arguments: [UInt32]) -> UInt32 {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                for (index, value) in arguments.enumerated() { registers[index] = value }
+            }
+            #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector), frame: &frame,
+                readGuest: get, writeGuest: { address, bytes in put(address, bytes); return true }))
+            return frame.returnGPR
+        }
+        // Volumes by index, with their names through ioNamePtr (18) and ioVolIndex (28).
+        var names: [String] = []
+        for index in 1 ... 2 {
+            put(0x700, [UInt8](repeating: 0, count: 122))
+            put(0x700 + 18, [0, 0, 0x08, 0x00])
+            put(0x700 + 28, [0, UInt8(index)])
+            #expect(call("PBHGetVInfoSync", [0x700]) == 0)
+            #expect(get(0x700 + 64, 2) == [0x42, 0x44])
+            let length = Int(get(0x800, 1)![0])
+            names.append(String(decoding: get(0x801, length)!, as: UTF8.self))
+        }
+        #expect(Set(names) == ["Scratch", "BlueBox"])
+        // No third volume: nsvErr, and only ioResult is written.
+        put(0x700 + 28, [0, 3])
+        #expect(Int32(bitPattern: call("PBHGetVInfoSync", [0x700])) == -35)
+    }
+
+    @Test func runtimeAnswersGetVolParms() {
+        var runtime = ToolboxRuntime(files: [file])
+        var memory: [UInt32: UInt8] = [:]
+        func put(_ address: UInt32, _ bytes: [UInt8]) {
+            for (index, byte) in bytes.enumerated() { memory[address + UInt32(index)] = byte }
+        }
+        func get(_ address: UInt32, _ count: Int) -> [UInt8]? {
+            (0..<count).map { memory[address + UInt32($0)] ?? 0 }
+        }
+        func call(_ name: String, _ arguments: [UInt32]) -> UInt32 {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                for (index, value) in arguments.enumerated() { registers[index] = value }
+            }
+            #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector), frame: &frame,
+                readGuest: get, writeGuest: { address, bytes in put(address, bytes); return true }))
+            return frame.returnGPR
+        }
+        // ioVRefNum (22), ioBuffer (32), ioReqCount (36) and ioActCount (40).
+        put(0x700, [UInt8](repeating: 0, count: 44))
+        put(0x700 + 32, [0, 0, 0x09, 0x00])
+        put(0x700 + 36, [0, 0, 0, 64])
+        #expect(call("PBHGetVolParmsSync", [0x700]) == 0)
+        #expect(get(0x700 + 40, 4) == [0, 0, 0, 24])
+        #expect(get(0x900, 6) == [0, 3, 0x91, 0xE4, 0x9F, 0xFC])
+        // A volume that isn't there: nsvErr, and the count is left alone.
+        put(0x700 + 22, [0xFB, 0x2E])
+        put(0x700 + 40, [0, 0, 0, 9])
+        #expect(Int32(bitPattern: call("PBHGetVolParmsSync", [0x700])) == -35)
+        #expect(get(0x700 + 40, 4) == [0, 0, 0, 9])
+    }
+
+    @Test func runtimeGivesVolumesDesktopDatabasesWithNothingInThem() {
+        var runtime = ToolboxRuntime(files: [file])
+        var memory: [UInt32: UInt8] = [:]
+        func put(_ address: UInt32, _ bytes: [UInt8]) {
+            for (index, byte) in bytes.enumerated() { memory[address + UInt32(index)] = byte }
+        }
+        func get(_ address: UInt32, _ count: Int) -> [UInt8]? {
+            (0..<count).map { memory[address + UInt32($0)] ?? 0 }
+        }
+        func call(_ name: String, _ arguments: [UInt32]) -> UInt32 {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                for (index, value) in arguments.enumerated() { registers[index] = value }
+            }
+            #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector), frame: &frame,
+                readGuest: get, writeGuest: { address, bytes in put(address, bytes); return true }))
+            return frame.returnGPR
+        }
+        // PBDTGetPath of the default volume: a positive ioDTRefNum (24), the same the second time.
+        put(0x700, [UInt8](repeating: 0, count: 100))
+        #expect(call("PBDTGetPath", [0x700]) == 0)
+        let reference = get(0x700 + 24, 2)!
+        #expect(reference != [0, 0] && reference[0] < 0x80)
+        put(0x700 + 24, [0, 0])
+        #expect(call("PBDTGetPath", [0x700]) == 0)
+        #expect(get(0x700 + 24, 2) == reference)
+        // A lookup through it finds nothing; through another number, rfNumErr.
+        put(0x800, [UInt8](repeating: 0, count: 100))
+        put(0x800 + 24, reference)
+        #expect(Int32(bitPattern: call("PBDTGetAPPLSync", [0x800])) == -5012)
+        #expect(get(0x800 + 16, 2) == [0xEC, 0x6C])
+        put(0x800 + 24, [0x03, 0xE7])
+        #expect(Int32(bitPattern: call("PBDTGetIconSync", [0x800])) == -51)
+        // A volume that isn't there: nsvErr, and ioDTRefNum is left alone.
+        put(0x900, [UInt8](repeating: 0, count: 100))
+        put(0x900 + 22, [0xFB, 0x2E])
+        put(0x900 + 24, [0x12, 0x34])
+        #expect(Int32(bitPattern: call("PBDTGetPath", [0x900])) == -35)
+        #expect(get(0x900 + 24, 2) == [0x12, 0x34])
+    }
 }

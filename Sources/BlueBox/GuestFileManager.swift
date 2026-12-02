@@ -16,6 +16,8 @@ struct GuestFileManager {
     static let scratchVolume: Int16 = -101
     let catalog: SnapshotCatalog
     let files: FileSystem
+    /// The Desktop Manager: each volume has a reference number and a desktop database with nothing in it.
+    let desktop: DesktopManager
     let sandbox: GuestSandbox
     /// The sandbox root's folder ID in Graphite's file system, which the guest sees as 2.
     let rootID: DirectoryID
@@ -42,9 +44,10 @@ struct GuestFileManager {
         let sandbox = GuestSandbox()!
         let files = FileSystem(defaultFolder: sandbox.root, knownFolders: [sandbox.root],
                                folders: FolderLocations { _ in nil },
-                               volume: Volume(reference: Self.scratchVolume, name: "Scratch"))
+                               volume: Volume(reference: Self.scratchVolume, name: "Scratch", spacePath: sandbox.root))
         try? files.mount(self.catalog)
         self.files = files
+        self.desktop = DesktopManager(files: files)
         self.sandbox = sandbox
         self.rootID = files.directoryID(ofFolder: sandbox.root) ?? .root
     }

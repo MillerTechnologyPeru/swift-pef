@@ -16,14 +16,14 @@ enum GuestRegionManager {
         return Rect(top: value(0), left: value(2), bottom: value(4), right: value(6))
     }
 
-    private static func load(_ handle: UInt32, _ heap: inout GuestHeap) throws(MacError) -> Region {
+    static func load(_ handle: UInt32, _ heap: inout GuestHeap) throws(MacError) -> Region {
         let size = heap.handleSize(handle)
         guard heap.lastError == 0, size >= 10 else { throw .parameter }
         let block = try heap.memory.load32(handle)
         return try Region(record: try heap.memory.read(block, count: Int(size)))
     }
 
-    private static func store(_ region: Region, in handle: UInt32, _ heap: inout GuestHeap) throws(MacError) {
+    static func store(_ region: Region, in handle: UInt32, _ heap: inout GuestHeap) throws(MacError) {
         let record = region.record
         heap.setHandleSize(handle, Int32(record.count))
         guard heap.lastError == 0 else { throw .memoryFull }

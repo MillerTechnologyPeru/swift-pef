@@ -112,6 +112,33 @@ import Testing
         #expect(Int32(bitPattern: call("AEGetAttributeDesc", [0x208, 0x65766964, 0x54455854, 0x220], &runtime, memory)) == -1700)
     }
 
+    @Test func putSizeAndDeleteParameters() {
+        var runtime = ToolboxRuntime()
+        let memory = Memory()
+        #expect(call("AECreateDesc", [0x6E756C6C, 0, 0, 0x200], &runtime, memory) == 0)
+        #expect(call("AECreateAppleEvent", [0x61657674, 0x6F617070, 0x200, 0x1234, 0x89ABCDEF, 0x208], &runtime, memory) == 0)
+        memory.bytes[0x300] = 0; memory.bytes[0x301] = 0; memory.bytes[0x302] = 0; memory.bytes[0x303] = 11
+        for (index, byte) in Array("hello".utf8).enumerated() { memory.bytes[0x310 + UInt32(index)] = byte }
+        #expect(call("AEPutParamPtr", [0x208, 0x6B657931, 0x6C6F6E67, 0x300, 4], &runtime, memory) == 0)
+        #expect(call("AEPutParamPtr", [0x208, 0x6B657932, 0x54455854, 0x310, 5], &runtime, memory) == 0)
+        #expect(call("AESizeOfParam", [0x208, 0x6B657932, 0x320, 0x324], &runtime, memory) == 0)
+        #expect(memory.word(0x320) == 0x54455854)
+        #expect(memory.word(0x324) == 5)
+        #expect(call("AEGetParamPtr", [0x208, 0x6B657931, 0x2A2A2A2A, 0x330, 0x340, 4, 0x334], &runtime, memory) == 0)
+        #expect(memory.word(0x340) == 11)
+        // Deleting works once; a missing keyword and an attribute are errAEDescNotFound.
+        #expect(call("AEDeleteParam", [0x208, 0x6B657931], &runtime, memory) == 0)
+        #expect(Int32(bitPattern: call("AEDeleteParam", [0x208, 0x6B657931], &runtime, memory)) == -1701)
+        #expect(Int32(bitPattern: call("AEDeleteParam", [0x208, 0x6576636C], &runtime, memory)) == -1701)
+        #expect(Int32(bitPattern: call("AEGetParamDesc", [0x208, 0x6B657931, 0x2A2A2A2A, 0x220], &runtime, memory)) == -1701)
+        #expect(Int32(bitPattern: call("AESizeOfParam", [0x208, 0x6B657931, 0x320, 0x324], &runtime, memory)) == -1701)
+        #expect(call("AESizeOfParam", [0x208, 0x6B657932, 0x320, 0x324], &runtime, memory) == 0)
+        #expect(call("AEGetAttributePtr", [0x208, 0x65766964, 0x74797065, 0x310, 0x350, 4, 0x314], &runtime, memory) == 0)
+        // A value is no event or record: errAENotAEDesc.
+        #expect(call("AECreateDesc", [0x6C6F6E67, 0x300, 4, 0x228], &runtime, memory) == 0)
+        #expect(Int32(bitPattern: call("AEDeleteParam", [0x228, 0x6B657932], &runtime, memory)) == -1704)
+    }
+
     @Test func launchEventPeekMaskAndSingleDelivery() {
         var runtime = ToolboxRuntime(ticks: { 42 })
         let memory = Memory()

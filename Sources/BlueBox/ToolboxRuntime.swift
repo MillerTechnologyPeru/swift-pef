@@ -22,6 +22,7 @@ struct ToolboxRuntime {
     private(set) var handledImportCount: UInt64 = 0
     private(set) var guestMemoryFault: ToolboxMemoryFault?
     private(set) var globalsAddress: UInt32?
+    private(set) var ports = GuestPorts()
     private(set) var fonts: FontRegistry?
     private(set) var windowManagerPort: Port?
     private(set) var menuManager: HeadlessMenuManager?
@@ -32,7 +33,13 @@ struct ToolboxRuntime {
     /// The Resource Manager's chain of open resource files, over the File Manager's file system.
     private let resourceChain: ResourceChain
     private(set) var lastResourceError: Int32 = 0
+    /// The file number of the application's own resource file (CurApRefNum), 0 when it has none.
+    private var applicationReference: Int16 = 0
     private var resourceHandles: [GuestResourceKey: UInt32] = [:]
+    /// The in-memory map handle the guest sees for each open resource file, by file number.
+    private var mapHandles: [Int16: UInt32] = [:]
+    /// The Device Manager's unit table, with no drivers open.
+    private let deviceControlTable = DeviceControlTable()
     private(set) var pendingAlert: GuestAlert?
     let appleEventHandlers = GuestAppleEventHandlers()
     private var routineDescriptors: Set<UInt32> = []
@@ -70,7 +77,7 @@ struct ToolboxRuntime {
         fileManager = GuestFileManager(files: files)
         processes = GuestProcessManager.standard(applicationName: files.first?.name)
         resourceChain = ResourceChain(fileSystem: fileManager.files)
-        if let resources, let bytes = try? resources.write() { _ = try? resourceChain.open(bytes: bytes) }
+        if let resources, let bytes = try? resources.write() { applicationReference = (try? resourceChain.open(bytes: bytes)) ?? 0 }
         if let fragmentSymbols {
             // A fresh registry gives the first connection ID 1, the one the
             // CFM init block names.
@@ -114,6 +121,12 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
+        if ports.dispatch(symbol.symbol, frame: &frame, heap: &heap,
+                          thePort: globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength }) {
+            quickDraw.currentPort = ports.currentPort
+            handledImportCount += 1
+            return true
+        }
         switch symbol.symbol {
         case "FindSymbol", "CountSymbols", "GetIndSymbol", "GetSharedLibrary":
             guard let readGuest, let writeGuest else { return false }
@@ -153,7 +166,7 @@ struct ToolboxRuntime {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             } catch { return false }
         case "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "PBReadSync", "PBRead",
-             "PBGetCatInfoSync", "PBGetCatInfo", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
+             "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBHGetVolParmsSync", "PBDTGetPath", "PBDTGetAPPLSync", "PBDTGetIconSync", "PBDTGetIconInfoSync", "PBDTGetCommentSync", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
              "PBDeleteSync", "PBHDeleteSync", "FSpCreate", "FSpDirCreate", "FSpDelete", "FSpRename", "FSpCatMove",
              "FSpSetFLock", "FSpRstFLock":
             guard let readGuest, let writeGuest else { return false }
@@ -213,6 +226,7 @@ struct ToolboxRuntime {
         case "AECreateDesc", "AEDuplicateDesc", "AEDisposeDesc", "AEGetDescData", "AEGetDescDataSize",
              "AECreateList", "AECountItems", "AEPutDesc", "AEPutPtr", "AEGetNthDesc", "AEDeleteItem",
              "AEGetAttributeDesc", "AEGetParamDesc", "AEGetAttributePtr", "AEGetParamPtr", "AECreateAppleEvent", "AEProcessAppleEvent",
+             "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam",
              "GetNextEvent", "EventAvail", "WaitNextEvent":
             guard let readGuest, let writeGuest else { return false }
             if symbol.symbol == "WaitNextEvent" {
@@ -511,6 +525,36 @@ struct ToolboxRuntime {
             } else {
                 frame.returnGPR = heap.newHandle(size: size, clear: clear)
             }
+        case "NumToString", "StringToNum":
+            guard let readGuest, let writeGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            if symbol.symbol == "NumToString" {
+                let text = PascalString(Int(Int32(bitPattern: a[0])))
+                guard writeGuest(a[1], [UInt8(text.bytes.count)] + text.bytes) else { return false }
+            } else {
+                guard let length = readGuest(a[0], 1), let bytes = length[0] == 0 ? [] : readGuest(a[0] + 1, Int(length[0])) else {
+                    return false
+                }
+                let value = UInt32(bitPattern: PascalString(bytes: bytes).integerValue)
+                guard writeGuest(a[1], [UInt8(value >> 24), UInt8(truncatingIfNeeded: value >> 16),
+                                        UInt8(truncatingIfNeeded: value >> 8), UInt8(truncatingIfNeeded: value)]) else { return false }
+            }
+        case "TempNewHandle", "TempDisposeHandle", "TempHLock", "TempHUnlock":
+            // Temporary memory is the same heap here, so these are the plain calls with a result code
+            // written through the second argument, as the real ones do.
+            guard let writeGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            heap.clearError()
+            switch symbol.symbol {
+            case "TempNewHandle": frame.returnGPR = heap.newHandle(size: Int32(bitPattern: a[0]), clear: false)
+            case "TempDisposeHandle": heap.disposeHandle(a[0])
+            case "TempHLock": heap.update(a[0], setting: .locked)
+            default: heap.update(a[0], clearing: .locked)
+            }
+            if a[1] != 0 {
+                let code = UInt16(bitPattern: heap.lastError)
+                guard writeGuest(a[1], [UInt8(code >> 8), UInt8(code & 0xFF)]) else { return false }
+            }
         case "DisposePtr", "DisposPtr", "DisposeHandle", "DisposHandle", "GetPtrSize", "GetHandleSize":
             let address = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
             switch symbol.symbol {
@@ -673,6 +717,18 @@ struct ToolboxRuntime {
             frame.returnGPR = 3
         case "GetDefFontSize":
             frame.returnGPR = UInt32(SystemFont.nativeSize)
+        case "GetFNum":
+            guard let readGuest, let writeGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            guard let length = readGuest(a[0], 1), let bytes = length[0] == 0 ? [] : readGuest(a[0] + 1, Int(length[0])) else {
+                return false
+            }
+            // A name no font has gives 0, the system font's number.
+            let number = UInt16(bitPattern: initializeFonts().number(of: PascalString(bytes: bytes).string) ?? 0)
+            guard writeGuest(a[1], [UInt8(number >> 8), UInt8(number & 0xFF)]) else {
+                guestMemoryFault = ToolboxMemoryFault(address: a[1], write: true)
+                return false
+            }
         case "GetFontName":
             guard let writeGuest else { return false }
             let arguments = withUnsafeBytes(of: frame.gpr) { bytes in
@@ -698,6 +754,7 @@ struct ToolboxRuntime {
                 return false
             }
             globalsAddress = start
+            ports = GuestPorts()
             quickDraw.currentPort = nil
             quickDraw.currentDevice = quickDraw.mainDevice
             quickDraw.random = QuickDrawRandom(seed: 1)
@@ -729,10 +786,22 @@ struct ToolboxRuntime {
                                                                : symbol.symbol != "SetOSTrapAddress"
             traps.patch(UInt16(truncatingIfNeeded: a[1]), toolbox: isToolbox, to: a[0])
         case "CallOSTrapUniversalProc", "CallUniversalProc":
-            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(1)) }
-            // Only a trap the table made an address for can be called; anything else is a real callback.
-            guard let trap = traps.trap(at: a[0]), trap.isServed else { return false }
-            frame.returnGPR = 0
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self)) }
+            // A trap the table made an address for is served here; any other pointer is a routine of the guest's
+            // own, which the runner calls with the registers after the procInfo (CallUniversalProc only).
+            if let trap = traps.trap(at: a[0]) {
+                guard trap.isServed else { return false }
+                frame.returnGPR = 0
+            } else if symbol.symbol == "CallUniversalProc" {
+                // ProcInfo: the result's size in bits 4-5, then two bits for each parameter's size.
+                let procInfo = a[1]
+                var count = 0
+                while count < 6, (procInfo >> UInt32(6 + 2 * count)) & 3 != 0 { count += 1 }
+                let size: UInt8 = [0, 1, 2, 4][Int((procInfo >> 4) & 3)]
+                pendingAppleEventCallback = GuestPPCInvocation(vector: a[0], arguments: Array(a[2 ..< 2 + count]),
+                                                               resultSize: size)
+                frame.returnGPR = 0
+            } else { return false }
         case "NMInstall", "NMRemove":
             // The request's NMRec is the guest's: Graphite's queue says which qLink and nmReserved fields to
             // write. BlueBox has nothing to show a notification with, so a request waits in the queue unseen.
@@ -770,6 +839,25 @@ struct ToolboxRuntime {
             } catch {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             }
+        case "GetDCtlEntry":
+            // BlueBox has no drivers: the unit table is empty, so every reference number gives a nil handle.
+            let number = Int16(truncatingIfNeeded: withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] })
+            guard deviceControlTable.entry(referenceNumber: number) == nil else { return false }
+            frame.returnGPR = 0
+        case "LMGetTopMapHndl":
+            // The handle of the in-memory map of the most recently opened file.
+            guard writeGuest != nil else { return false }
+            frame.returnGPR = topMapHandle()
+        case "LMSetTopMapHndl":
+            // The search starts at that map. Graphite's chain has one starting point, CurMap's, so this moves it.
+            let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            if let reference = mapHandles.first(where: { $0.value == handle })?.key { try? resourceChain.use(reference) }
+        case "LMGetCurApRefNum":
+            frame.returnGPR = UInt32(UInt16(bitPattern: applicationReference))
+        case "LMGetCurMap":
+            frame.returnGPR = UInt32(UInt16(bitPattern: resourceChain.current))
+        case "LMSetCurMap":
+            try? resourceChain.use(Int16(truncatingIfNeeded: withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }))
         case "LMGetCurApName":
             // CurApName is a Str31 in low memory: made once in the heap, with the application's name.
             guard let writeGuest else { return false }
@@ -860,6 +948,27 @@ struct ToolboxRuntime {
         }
     }
 
+    /// TopMapHndl: a handle to the newest open file's map, which has the header's copy, a handle to the next
+    /// (older) map, the file number and the file's attributes, and the type list's and names' offsets.
+    private mutating func topMapHandle() -> UInt32 {
+        let open = Array(resourceChain.searched(oneFile: false))
+        var next: UInt32 = 0
+        for entry in open.reversed() {
+            if let existing = mapHandles[entry.reference] { next = existing; continue }
+            var bytes = [UInt8](repeating: 0, count: 28)
+            for index in 0 ..< 4 { bytes[16 + index] = UInt8(truncatingIfNeeded: next >> UInt32(24 - 8 * index)) }
+            let reference = UInt16(bitPattern: entry.reference)
+            bytes[20] = UInt8(reference >> 8); bytes[21] = UInt8(reference & 0xFF)
+            bytes[22] = 0; bytes[23] = entry.file.attributes.contains(.readOnly) ? 0x80 : 0
+            bytes[25] = 28
+            let handle = heap.loadedHandle(bytes: bytes)
+            guard handle != 0 else { return 0 }
+            mapHandles[entry.reference] = handle
+            next = handle
+        }
+        return next
+    }
+
     /// The resource a guest handle holds, if it holds one.
     private func resource(of handle: UInt32) -> (key: GuestResourceKey, file: ResourceFile)? {
         guard let entry = resourceHandles.first(where: { $0.value == handle }),
@@ -901,6 +1010,7 @@ struct ToolboxRuntime {
                 if reference != 0 {
                     try resourceChain.close(reference)
                     resourceHandles = resourceHandles.filter { $0.key.reference != reference }
+                    if let map = mapHandles.removeValue(forKey: reference) { heap.disposeHandle(map) }
                 }
             case "AddResource":
                 guard let label = pascal(a[3]) else { return fault(a[3], false) }
@@ -1151,6 +1261,33 @@ extension ToolboxRuntime {
             } else {
                 try appleEventDescriptors.store(guestItem, at: a[3], heap: &heap, write: write)
             }
+        case "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam":
+            var value = try appleEventDescriptors.load(at: a[0], heap: &heap, read: read)
+            let keyword = FourCharCode(a[1])
+            switch name {
+            case "AEDeleteParam":
+                try value.deleteParameter(keyword)
+                try appleEventDescriptors.update(value, at: a[0], heap: &heap, read: read)
+            case "AESizeOfParam":
+                guard let item = value[keyword] else { _ = try value.sizeOfParameter(keyword); break }
+                if a[2] != 0 { try Coding.write(a[2], bytes: Coding.word(item.type.rawValue), using: write) }
+                if a[3] != 0 { try Coding.write(a[3], bytes: Coding.word(UInt32(item.bytes.count)), using: write) }
+            default:
+                let item: Descriptor
+                if name == "AEPutParamDesc" {
+                    item = try appleEventDescriptors.load(at: a[2], heap: &heap, read: read)
+                } else {
+                    guard Int32(bitPattern: a[4]) >= 0 else { throw MacError.parameter }
+                    let type = FourCharCode(a[2])
+                    guard type != DescriptorType.list, type != DescriptorType.record,
+                          type != DescriptorType.appleEvent else { throw MacError.unimplemented }
+                    let bytes = a[4] == 0 || type == DescriptorType.null ? []
+                        : try Coding.read(a[3], count: Int(a[4]), using: read)
+                    item = Descriptor(type: type, bytes: bytes)
+                }
+                try value.putParameter(keyword, item)
+                try appleEventDescriptors.update(value, at: a[0], heap: &heap, read: read)
+            }
         case "AEProcessAppleEvent":
             guard !appleEventCallbackActive else { throw MacError.unimplemented }
             let record = try Coding.read(a[0], count: 16, using: read)
@@ -1203,6 +1340,55 @@ extension ToolboxRuntime {
                 if let mark { fileManager.restoreMark(param.reference, to: mark) }
                 throw error
             }
+            frame.returnGPR = UInt32(bitPattern: outcome.result.code)
+        case "PBHGetVInfoSync", "PBGetVInfoSync":
+            // Graphite's File Manager decides which volume the call names and what it reports; the volume's
+            // description goes back through the record, and its name through ioNamePtr.
+            let param = try HVolumeParamGuestCodec.decode(Coding.read(a[0], count: HVolumeParamGuestCodec.byteCount, using: read))
+            var name: PascalString?
+            if param.volumeIndex < 0, param.namePointer != 0 {
+                let length = try Coding.read(param.namePointer, count: 1, using: read)[0]
+                name = PascalString(bytes: try Coding.read(param.namePointer, count: Int(length) + 1, using: read).dropFirst())
+            }
+            let outcome = fileManager.files.volumeInformation(param, name: name)
+            for field in try HVolumeParamGuestCodec.results(outcome.param) {
+                try Coding.write(a[0] + UInt32(field.offset), bytes: field.bytes, using: write)
+            }
+            if let found = outcome.name, param.namePointer != 0 {
+                try Coding.write(param.namePointer, bytes: found.lengthPrefixed, using: write)
+            }
+            frame.returnGPR = UInt32(bitPattern: outcome.result.code)
+        case "PBDTGetPath", "PBDTGetAPPLSync", "PBDTGetIconSync", "PBDTGetIconInfoSync", "PBDTGetCommentSync":
+            // A DTPBRec: ioResult (16), ioVRefNum (22) and ioDTRefNum (24). Graphite gives each volume a
+            // reference number and an empty desktop database, so the lookups find nothing.
+            let block = try Coding.read(a[0], count: 26, using: read)
+            func short(_ offset: Int) -> Int16 { Int16(bitPattern: UInt16(block[offset]) << 8 | UInt16(block[offset + 1])) }
+            var result = MacError.success
+            if name == "PBDTGetPath" {
+                let outcome = fileManager.desktop.path(volume: short(22))
+                result = outcome.result
+                if let number = outcome.referenceNumber {
+                    try Coding.write(a[0] + 24, bytes: [UInt8(UInt16(bitPattern: number) >> 8), UInt8(truncatingIfNeeded: number)], using: write)
+                }
+            } else {
+                result = fileManager.desktop.lookup(referenceNumber: short(24))
+            }
+            let code = Int16(truncatingIfNeeded: result.code)
+            try Coding.write(a[0] + 16, bytes: [UInt8(UInt16(bitPattern: code) >> 8), UInt8(truncatingIfNeeded: code)], using: write)
+            frame.returnGPR = UInt32(bitPattern: result.code)
+        case "PBHGetVolParmsSync":
+            // ioVRefNum (22), ioBuffer (32) and ioReqCount (36); Graphite says what goes into the buffer and
+            // ioActCount (40), and for a volume that isn't there leaves both alone.
+            let block = try Coding.read(a[0], count: 44, using: read)
+            func word(_ offset: Int) -> UInt32 { Coding.word(Array(block[offset ..< offset + 4])) }
+            let volume = Int16(bitPattern: UInt16(block[22]) << 8 | UInt16(block[23]))
+            let outcome = fileManager.files.volumeParameters(volume: volume, requestCount: Int32(bitPattern: word(36)))
+            if let actual = outcome.actualCount {
+                if !outcome.buffer.isEmpty { try Coding.write(word(32), bytes: outcome.buffer, using: write) }
+                try Coding.write(a[0] + 40, bytes: Coding.word(UInt32(bitPattern: actual)), using: write)
+            }
+            let code = Int16(truncatingIfNeeded: outcome.result.code)
+            try Coding.write(a[0] + 16, bytes: [UInt8(UInt16(bitPattern: code) >> 8), UInt8(truncatingIfNeeded: code)], using: write)
             frame.returnGPR = UInt32(bitPattern: outcome.result.code)
         case "PBGetCatInfoSync", "PBGetCatInfo":
             // Graphite's File Manager decides which item the call names and what it reports; the guest's

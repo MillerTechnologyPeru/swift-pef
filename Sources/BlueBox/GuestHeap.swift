@@ -33,6 +33,8 @@ final class DispatchGuestMemory: GuestMemory {
 struct GuestHeap {
     static let address: UInt32 = 0x4000_0000
     static let byteCount: UInt32 = 16 * 1024 * 1024
+    /// SystemZone's header: below the application heap, and not a zone anything is allocated from.
+    static let systemZoneAddress: UInt32 = address - 0x1000
 
     let memory: DispatchGuestMemory
     let zone: HeapZone
@@ -72,6 +74,9 @@ struct GuestHeap {
     mutating func keepMemoryFault() {
         if let fault = memory.fault { memoryFault = memoryFault ?? fault }
     }
+
+    /// A call that can't fail, MemError's noErr.
+    mutating func clearError() { lastError = 0 }
 
     /// The fixed application zone is already committed to its limit.
     mutating func maximizeApplicationZone() { lastError = 0 }

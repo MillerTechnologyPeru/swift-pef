@@ -42,7 +42,7 @@ struct GuestFileManager {
         let sandbox = GuestSandbox()!
         let files = FileSystem(defaultFolder: sandbox.root, knownFolders: [sandbox.root],
                                folders: FolderLocations { _ in nil },
-                               volume: Volume(reference: Self.scratchVolume, name: "Scratch"))
+                               volume: Volume(reference: Self.scratchVolume, name: "Scratch", spacePath: sandbox.root))
         try? files.mount(self.catalog)
         self.files = files
         self.sandbox = sandbox

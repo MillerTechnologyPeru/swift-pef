@@ -83,7 +83,7 @@ struct GuestAppleEventDescriptors {
     mutating func update(_ value: Descriptor, at address: UInt32, heap: inout GuestHeap,
                          read: (UInt32, Int) -> [UInt8]?) throws {
         let existing = try load(at: address, heap: &heap, read: read)
-        guard existing.type == value.type, value.isList || value.isRecord else { throw MacError.wrongDataType }
+        guard existing.type == value.type, value.isList || value.isRecord || value.isAppleEvent else { throw MacError.wrongDataType }
         // Bound host-side trees as well as the guest heap. Copies can otherwise nest indefinitely.
         var remaining = 4096
         var remainingBytes = Int(GuestHeap.byteCount)

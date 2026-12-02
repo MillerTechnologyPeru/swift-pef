@@ -107,6 +107,16 @@ import Testing
         #expect(call(&toolbox, "GetGrowZone", [], memory: memory) == 0x1234_5678)
     }
 
+    @Test func reserveMemFailsOnlyForABlockTheHeapCannotHold() throws {
+        let buffers = Buffers()
+        let memory = try NativeGuestMemory(regions: buffers.regions)
+        var toolbox = NativeToolbox()
+        _ = call(&toolbox, "ReserveMem", [1024], memory: memory)
+        #expect(call(&toolbox, "MemError", [], memory: memory) == 0)
+        _ = call(&toolbox, "ReserveMem", [0x7fff_0000], memory: memory)
+        #expect(Int32(bitPattern: call(&toolbox, "MemError", [], memory: memory)) == -108)
+    }
+
     @Test func memoryOutsideTheMappedRegionsFaults() throws {
         let buffers = Buffers()
         let memory = try NativeGuestMemory(regions: buffers.regions)

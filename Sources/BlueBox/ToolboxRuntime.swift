@@ -606,6 +606,9 @@ struct ToolboxRuntime {
             quickDraw.currentPort = nil
             quickDraw.currentDevice = quickDraw.mainDevice
             quickDraw.random = QuickDrawRandom(seed: 1)
+        case "SysBeep":
+            // No sound is made: BlueBox has no speaker to drive.
+            break
         case "InitCursor":
             quickDraw.cursor.initialize()
         case "HideCursor":

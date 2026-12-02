@@ -104,4 +104,20 @@ import Graphite
         // The same string each time.
         #expect(guest.call("LMGetCurApName", []) == pointer)
     }
+
+    @Test func notificationRequestsAreQueuedAndLinkedInTheGuestsRecords() {
+        var guest = Guest()
+        // Two NMRecs with qType 8 (at offset 4) at 0x2000 and 0x2100.
+        for record: UInt32 in [0x2000, 0x2100] { guest.memory[record + 5] = 8 }
+        #expect(guest.call("NMInstall", [0x2000]) == 0)
+        #expect(guest.call("NMInstall", [0x2100]) == 0)
+        #expect(guest.word(0x2000) == 0x2100)                                        // the first is linked to the second
+        #expect(guest.memory[0x200C] == 0x02 && guest.memory[0x200D] == 0x26)       // nmReserved, 550
+        #expect(guest.call("NMRemove", [0x2000]) == 0)
+        #expect(Int32(bitPattern: guest.call("NMRemove", [0x2000])) == -1)
+        // A record of the wrong type is nmTypErr from both.
+        guest.memory[0x2305] = 3
+        #expect(Int32(bitPattern: guest.call("NMInstall", [0x2300])) == -299)
+        #expect(Int32(bitPattern: guest.call("NMRemove", [0x2300])) == -299)
+    }
 }

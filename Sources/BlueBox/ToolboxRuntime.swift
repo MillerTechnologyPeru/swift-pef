@@ -518,6 +518,22 @@ struct ToolboxRuntime {
             } else {
                 frame.returnGPR = heap.newHandle(size: size, clear: clear)
             }
+        case "TempNewHandle", "TempDisposeHandle", "TempHLock", "TempHUnlock":
+            // Temporary memory is the same heap here, so these are the plain calls with a result code
+            // written through the second argument, as the real ones do.
+            guard let writeGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            heap.clearError()
+            switch symbol.symbol {
+            case "TempNewHandle": frame.returnGPR = heap.newHandle(size: Int32(bitPattern: a[0]), clear: false)
+            case "TempDisposeHandle": heap.disposeHandle(a[0])
+            case "TempHLock": heap.update(a[0], setting: .locked)
+            default: heap.update(a[0], clearing: .locked)
+            }
+            if a[1] != 0 {
+                let code = UInt16(bitPattern: heap.lastError)
+                guard writeGuest(a[1], [UInt8(code >> 8), UInt8(code & 0xFF)]) else { return false }
+            }
         case "DisposePtr", "DisposPtr", "DisposeHandle", "DisposHandle", "GetPtrSize", "GetHandleSize":
             let address = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
             switch symbol.symbol {

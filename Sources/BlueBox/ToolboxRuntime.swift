@@ -266,7 +266,15 @@ struct ToolboxRuntime {
                 lastResourceError = error.code
                 return false
             }
-        case "GetResource", "Get1Resource", "GetString", "GetNamedResource", "Get1NamedResource",
+        case "SetCursor":
+            guard let readGuest else { return false }
+            let address = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            guard let bytes = readGuest(address, 68), let cursor = try? Cursor(curs: bytes) else {
+                guestMemoryFault = ToolboxMemoryFault(address: address, write: false)
+                return false
+            }
+            quickDraw.cursor.set(cursor)
+        case "GetResource", "Get1Resource", "GetCursor", "GetString", "GetNamedResource", "Get1NamedResource",
              "GetIndResource", "Get1IndResource":
             guard let writeGuest else { return false }
             let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
@@ -285,6 +293,8 @@ struct ToolboxRuntime {
                 let found: ResourceChain.Found
                 switch symbol.symbol {
                 case "GetString": found = try resourceChain.get(type: "STR ", id: Int16(truncatingIfNeeded: a[0]))
+                // GetCursor is GetResource of 'CURS'; the standard cursors live in the System file, which isn't open.
+                case "GetCursor": found = try resourceChain.get(type: "CURS", id: Int16(truncatingIfNeeded: a[0]))
                 case "GetNamedResource", "Get1NamedResource":
                     found = try resourceChain.get(type: FourCharCode(a[0]), named: name, oneFile: oneFile)
                 case "GetIndResource", "Get1IndResource":
@@ -457,10 +467,11 @@ struct ToolboxRuntime {
             case "HSetState": heap.setState(a[0], UInt8(truncatingIfNeeded: a[1]))
             default: heap.reallocateHandle(a[0], size)
             }
-        case "HLock", "HUnlock", "HPurge", "HNoPurge", "HSetRBit", "HClrRBit", "EmptyHandle":
+        case "HLock", "HLockHi", "HUnlock", "HPurge", "HNoPurge", "HSetRBit", "HClrRBit", "EmptyHandle":
             let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
             switch symbol.symbol {
-            case "HLock": heap.update(handle, setting: .locked)
+            // HLockHi is MoveHHi then HLock; the zone has no high end to move to, so it only locks.
+            case "HLock", "HLockHi": heap.update(handle, setting: .locked)
             case "HUnlock": heap.update(handle, clearing: .locked)
             case "HPurge": heap.update(handle, setting: .purgeable)
             case "HNoPurge": heap.update(handle, clearing: .purgeable)

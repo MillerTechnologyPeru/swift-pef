@@ -76,7 +76,8 @@ enum BlueBoxRunner {
         captureFramebuffer: Bool = false,
         files: [GuestFile] = [],
         applicationFile: GuestFile? = nil,
-        entry: BlueBoxEntry = .main, maxInstructions: Int = 100_000
+        entry: BlueBoxEntry = .main, maxInstructions: Int = 100_000,
+        traceImports: Bool = false
     ) throws -> BlueBoxRunReport {
         #if arch(powerpc)
         throw BlueBoxError.nativeExecutionUnavailable
@@ -271,6 +272,7 @@ enum BlueBoxRunner {
                     },
                     dispatchImport: { index, frame in
                         guard Int(index) < imports.count else { return false }
+                        if traceImports { print("import \(imports[Int(index)].library):\(imports[Int(index)].symbol)") }
                         return toolbox.dispatch(imports[Int(index)], frame: &frame, readGuest: { address, count in
                             guard count >= 0,
                                   regions.contains(where: { $0.contains(address, byteCount: count) }) else { return nil }

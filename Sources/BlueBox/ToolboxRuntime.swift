@@ -219,6 +219,7 @@ struct ToolboxRuntime {
         case "AECreateDesc", "AEDuplicateDesc", "AEDisposeDesc", "AEGetDescData", "AEGetDescDataSize",
              "AECreateList", "AECountItems", "AEPutDesc", "AEPutPtr", "AEGetNthDesc", "AEDeleteItem",
              "AEGetAttributeDesc", "AEGetParamDesc", "AEGetAttributePtr", "AEGetParamPtr", "AECreateAppleEvent", "AEProcessAppleEvent",
+             "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam",
              "GetNextEvent", "EventAvail", "WaitNextEvent":
             guard let readGuest, let writeGuest else { return false }
             if symbol.symbol == "WaitNextEvent" {
@@ -1209,6 +1210,33 @@ extension ToolboxRuntime {
                 if !bytes.isEmpty { try Coding.write(a[4], bytes: bytes, using: write) }
             } else {
                 try appleEventDescriptors.store(guestItem, at: a[3], heap: &heap, write: write)
+            }
+        case "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam":
+            var value = try appleEventDescriptors.load(at: a[0], heap: &heap, read: read)
+            let keyword = FourCharCode(a[1])
+            switch name {
+            case "AEDeleteParam":
+                try value.deleteParameter(keyword)
+                try appleEventDescriptors.update(value, at: a[0], heap: &heap, read: read)
+            case "AESizeOfParam":
+                guard let item = value[keyword] else { _ = try value.sizeOfParameter(keyword); break }
+                if a[2] != 0 { try Coding.write(a[2], bytes: Coding.word(item.type.rawValue), using: write) }
+                if a[3] != 0 { try Coding.write(a[3], bytes: Coding.word(UInt32(item.bytes.count)), using: write) }
+            default:
+                let item: Descriptor
+                if name == "AEPutParamDesc" {
+                    item = try appleEventDescriptors.load(at: a[2], heap: &heap, read: read)
+                } else {
+                    guard Int32(bitPattern: a[4]) >= 0 else { throw MacError.parameter }
+                    let type = FourCharCode(a[2])
+                    guard type != DescriptorType.list, type != DescriptorType.record,
+                          type != DescriptorType.appleEvent else { throw MacError.unimplemented }
+                    let bytes = a[4] == 0 || type == DescriptorType.null ? []
+                        : try Coding.read(a[3], count: Int(a[4]), using: read)
+                    item = Descriptor(type: type, bytes: bytes)
+                }
+                try value.putParameter(keyword, item)
+                try appleEventDescriptors.update(value, at: a[0], heap: &heap, read: read)
             }
         case "AEProcessAppleEvent":
             guard !appleEventCallbackActive else { throw MacError.unimplemented }

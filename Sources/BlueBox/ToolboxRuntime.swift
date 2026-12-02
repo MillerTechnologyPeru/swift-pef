@@ -15,6 +15,8 @@ private struct GuestResourceKey: Hashable {
 /// Per-fragment Toolbox state. Guest pointers are never treated as host pointers.
 struct ToolboxRuntime {
     private let ticks: () -> UInt32
+    /// Keyboard and mouse state: nothing is pressed until a host reports input.
+    let input = InputState()
     let quickDraw: QuickDraw
     var cursor: CursorState { quickDraw.cursor }
     private(set) var handledImportCount: UInt64 = 0
@@ -94,6 +96,10 @@ struct ToolboxRuntime {
             return false
         }
         if GraphiteClockImports.dispatch(symbol, frame: &frame, ticks: ticks) {
+            handledImportCount += 1
+            return true
+        }
+        if GraphiteInputImports.dispatch(symbol, frame: &frame, input: input, writeGuest: writeGuest) {
             handledImportCount += 1
             return true
         }

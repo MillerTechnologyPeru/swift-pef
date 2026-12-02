@@ -22,6 +22,7 @@ struct ToolboxRuntime {
     private(set) var handledImportCount: UInt64 = 0
     private(set) var guestMemoryFault: ToolboxMemoryFault?
     private(set) var globalsAddress: UInt32?
+    private(set) var ports = GuestPorts()
     private(set) var fonts: FontRegistry?
     private(set) var windowManagerPort: Port?
     private(set) var menuManager: HeadlessMenuManager?
@@ -117,6 +118,12 @@ struct ToolboxRuntime {
             return true
         }
         if GuestRegionManager.dispatch(symbol.symbol, frame: &frame, heap: &heap, port: quickDraw.currentPort) {
+            handledImportCount += 1
+            return true
+        }
+        if ports.dispatch(symbol.symbol, frame: &frame, heap: &heap,
+                          thePort: globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength }) {
+            quickDraw.currentPort = ports.currentPort
             handledImportCount += 1
             return true
         }
@@ -747,6 +754,7 @@ struct ToolboxRuntime {
                 return false
             }
             globalsAddress = start
+            ports = GuestPorts()
             quickDraw.currentPort = nil
             quickDraw.currentDevice = quickDraw.mainDevice
             quickDraw.random = QuickDrawRandom(seed: 1)

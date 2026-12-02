@@ -103,7 +103,7 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
-        if GuestRegionManager.dispatch(symbol.symbol, frame: &frame, heap: &heap) {
+        if GuestRegionManager.dispatch(symbol.symbol, frame: &frame, heap: &heap, port: quickDraw.currentPort) {
             handledImportCount += 1
             return true
         }

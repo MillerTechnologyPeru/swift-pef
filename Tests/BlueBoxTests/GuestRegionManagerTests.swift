@@ -1,4 +1,5 @@
 import CMORA
+import Graphite
 import Testing
 @testable import BlueBox
 
@@ -22,13 +23,15 @@ import Testing
             }
         }
 
+        var port: Port?
+
         @discardableResult func call(_ name: String, _ arguments: UInt32...) -> UInt32 {
             var frame = MORAInvocationFrame()
             withUnsafeMutableBytes(of: &frame.gpr) { raw in
                 let registers = raw.bindMemory(to: UInt32.self)
                 for (index, value) in arguments.enumerated() { registers[index] = value }
             }
-            #expect(GuestRegionManager.dispatch(name, frame: &frame, heap: &heap), "\(name)")
+            #expect(GuestRegionManager.dispatch(name, frame: &frame, heap: &heap, port: port), "\(name)")
             return frame.returnGPR
         }
 
@@ -65,6 +68,26 @@ import Testing
         #expect(guest.call("EmptyRgn", c) == 1)
         guest.call("DisposeRgn", a)
         #expect(guest.heap.memoryFault == nil)
+    }
+
+    @Test func openAndCloseRegionRecordFramedShapes() throws {
+        let guest = Guest()
+        let world = try GraphicsWorld(bounds: Rect(top: 0, left: 0, bottom: 16, right: 32), depth: 1)
+        guest.port = world.port
+        let rgn = guest.call("NewRgn")
+        guest.call("OpenRgn")
+        world.port.perform(.frame, rect: Rect(top: 2, left: 2, bottom: 6, right: 6))
+        guest.call("CloseRgn", rgn)
+        #expect(guest.call("PtInRgn", 3 << 16 | 3, rgn) == 1)
+        #expect(guest.call("PtInRgn", 8 << 16 | 8, rgn) == 0)
+        // Mac OS 9.2.2: CloseRgn with none open gave an empty region.
+        guest.call("CloseRgn", rgn)
+        #expect(guest.call("EmptyRgn", rgn) == 1)
+        // With no current port there is nothing to record in.
+        guest.port = nil
+        guest.call("OpenRgn")
+        guest.call("CloseRgn", rgn)
+        #expect(guest.call("EmptyRgn", rgn) == 1)
     }
 
     @Test func unservedSymbolsAreLeftAlone() {

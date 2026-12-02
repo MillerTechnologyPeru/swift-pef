@@ -62,7 +62,7 @@ do {
     let toolboxMemory = try NativeToolboxMemory()
     let resources = try application.resourceFork.map { try ResourceFile(bytes: $0) }
     var toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file])
-    let fragmentName = PascalString(bytes: Array(file.name.utf8))
+    let fragmentName = file.name
     let report = try application.dataFork.withUnsafeBytes { bytes in
         try NativePEFRunner.run(bytes: bytes, application: file, entry: entry,
                                 resolveData: NativeToolbox.resolveData,
@@ -71,7 +71,15 @@ do {
             toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file],
                                     image: image, name: fragmentName)
         }) { imported, frame, memory in
-            if traceImports { print("import \(imported.library):\(imported.symbol)") }
+            if traceImports {
+                var detail = ""
+                let r4 = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[4] }
+                if imported.symbol == "FindSymbol", let length = memory.read(at: r4, count: 1)?.first,
+                   let name = memory.read(at: r4 + 1, count: Int(length)) {
+                    detail = " \"\(String(decoding: name, as: UTF8.self))\""
+                }
+                print("import \(imported.library):\(imported.symbol)\(detail)")
+            }
             guard toolbox.dispatch(imported, frame: &frame, memory: memory) else {
                 unsupported = imported
                 return false

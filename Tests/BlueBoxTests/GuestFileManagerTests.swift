@@ -149,4 +149,153 @@ import Testing
         #expect(Int32(bitPattern: call("PBDirCreateSync", [0x400])) == -44)
         #expect(get(0x400 + 16, 2) == [0xff, 0xd4])
     }
+
+    // MARK: The scratch volume
+
+    private func pascal(_ text: String) -> PascalString { PascalString(bytes: Array(text.utf8)) }
+
+    @Test func theScratchVolumeKeepsTheGuestInTheSandbox() throws {
+        let manager = GuestFileManager(files: [file])
+        let root = manager.rootID.rawValue
+        // Volume 0 is the catalog; folders 0 and 2 of the scratch volume are the sandbox's root.
+        #expect(try manager.route(volume: 0, directory: 0).volume == -100)
+        #expect(try manager.route(volume: -101, directory: 0).directory == root)
+        #expect(try manager.route(volume: -101, directory: 2).directory == root)
+        // Another volume's number is no way to the host's file system, which Graphite's POSIX volume is.
+        #expect(throws: MacError.noSuchVolume) { try manager.route(volume: -5, directory: 2) }
+        #expect(throws: MacError.noSuchVolume) { try manager.route(volume: 1, directory: 0) }
+        // A folder outside the sandbox, its parent's included, is no folder of it.
+        let outside = try #require(manager.files.directoryID(ofFolder: String(manager.sandbox.root[..<manager.sandbox.root.lastIndex(of: "/")!])))
+        #expect(throws: MacError.directoryNotFound) { try manager.route(volume: -101, directory: outside.rawValue) }
+        #expect(throws: MacError.directoryNotFound) { try manager.route(volume: -101, directory: 1) }
+        // A name is one item: no path, from the volume's root or up a folder, and no "." or "..".
+        for bad in ["..", ".", "::x", "Scratch:x", ":x:y", "a:b"] {
+            #expect(throws: MacError.fileNotFound, "\(bad)") { try manager.route(volume: -101, directory: 2, name: pascal(bad)) }
+        }
+        #expect(try manager.route(volume: -101, directory: 2, name: pascal("Plain name")).directory == root)
+        // Folders of the System Folder are there, and only types that have one.
+        let preferences = try #require(manager.folder(type: 0x7072_6566))
+        #expect(preferences.volume == -101 && preferences.directory > 2)
+        #expect(manager.folder(type: 0x7a7a_7a7a) == nil)
+    }
+
+    @Test func guestsMakeFilesAndFoldersOnlyOnTheScratchVolume() throws {
+        let manager = GuestFileManager(files: [file])
+        let preferences = try #require(manager.folder(type: 0x7072_6566)).directory
+        // The catalog is a write-protected disk.
+        #expect(throws: MacError.writeProtected) { try manager.change(.createDirectory, volume: 0, directory: 0, name: pascal("X")) }
+        #expect(throws: MacError.writeProtected) { try manager.change(.createFile, volume: -100, directory: 2, name: pascal("X")) }
+        // A folder made in Preferences gives its ID, and Graphite's File Manager gives what Mac OS 9.2.2 did.
+        let made = try #require(try manager.change(.createDirectory, volume: -101, directory: preferences, name: pascal("BBEdit")))
+        #expect(made > 2)
+        #expect(throws: MacError.duplicateFileName) { try manager.change(.createDirectory, volume: -101, directory: preferences, name: pascal("bbedit")) }
+        try manager.change(.createFile, volume: -101, directory: made, name: pascal("Prefs"))
+        #expect(throws: MacError.fileBusy) { try manager.change(.delete, volume: -101, directory: preferences, name: pascal("BBEdit")) }
+        try manager.change(.delete, volume: -101, directory: made, name: pascal("Prefs"))
+        try manager.change(.delete, volume: -101, directory: preferences, name: pascal("BBEdit"))
+        #expect(throws: MacError.fileNotFound) { try manager.change(.delete, volume: -101, directory: preferences, name: pascal("BBEdit")) }
+        // Nothing reaches outside: a path is a path and not a name to make.
+        #expect(throws: MacError.fileNotFound) { try manager.change(.createFile, volume: -101, directory: 2, name: pascal("..")) }
+        #expect(throws: MacError.noSuchVolume) { try manager.change(.createFile, volume: -101, directory: 2, name: pascal("a:b")) }
+    }
+
+    @Test func runtimeCreatesInTheScratchVolumeAndReadsItBack() {
+        var runtime = ToolboxRuntime(files: [file])
+        var memory: [UInt32: UInt8] = [:]
+        func put(_ address: UInt32, _ bytes: [UInt8]) {
+            for (index, byte) in bytes.enumerated() { memory[address + UInt32(index)] = byte }
+        }
+        func get(_ address: UInt32, _ count: Int) -> [UInt8]? {
+            (0..<count).map { memory[address + UInt32($0)] ?? 0 }
+        }
+        func call(_ name: String, _ arguments: [UInt32]) -> UInt32 {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                for (index, value) in arguments.enumerated() { registers[index] = value }
+            }
+            #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector), frame: &frame,
+                readGuest: get, writeGuest: { address, bytes in put(address, bytes); return true }))
+            return frame.returnGPR
+        }
+        func word(_ address: UInt32) -> UInt32 { get(address, 4)!.reduce(0) { $0 << 8 | UInt32($1) } }
+        // FindFolder gives the Preferences folder's volume and ID.
+        #expect(call("FindFolder", [0xffff, 0x7072_6566, 1, 0x100, 0x104]) == 0)
+        #expect(get(0x100, 2) == [0xff, 0x9b])
+        let preferences = word(0x104)
+        // PBDirCreateSync(ioNamePtr 18, ioVRefNum 22, ioDirID 48): a folder, whose ID the call gives.
+        put(0x600, [6] + Array("Folder".utf8))
+        put(0x400, [UInt8](repeating: 0, count: 80))
+        put(0x400 + 18, [0, 0, 0x06, 0x00])
+        put(0x400 + 22, [0xff, 0x9b])
+        put(0x400 + 48, [UInt8(preferences >> 24), UInt8(truncatingIfNeeded: preferences >> 16),
+                         UInt8(truncatingIfNeeded: preferences >> 8), UInt8(truncatingIfNeeded: preferences)])
+        #expect(call("PBDirCreateSync", [0x400]) == 0)
+        #expect(get(0x400 + 16, 2) == [0, 0])
+        let folder = word(0x400 + 48)
+        #expect(folder != preferences && folder > 2)
+        // Again: dupFNErr, in ioResult too.
+        put(0x400 + 48, Array(get(0x104, 4)!))
+        #expect(Int32(bitPattern: call("PBDirCreateSync", [0x400])) == -48)
+        #expect(get(0x400 + 16, 2) == [0xff, 0xd0])
+        // PBGetCatInfoSync finds it by name, as a folder whose parent is Preferences.
+        put(0x700, [UInt8](repeating: 0, count: CatalogInfoParam.byteCount))
+        put(0x700 + 18, [0, 0, 0x06, 0x00])
+        put(0x700 + 22, [0xff, 0x9b])
+        put(0x700 + 48, Array(get(0x104, 4)!))
+        #expect(call("PBGetCatInfoSync", [0x700]) == 0)
+        #expect(word(0x700 + 48) == folder && word(0x700 + 100) == preferences)
+        // PBHDeleteSync removes it; the catalog volume (0) is write-protected.
+        put(0x700 + 48, Array(get(0x104, 4)!))   // the call left the folder's own ID in ioDirID
+        #expect(call("PBHDeleteSync", [0x700]) == 0)
+        #expect(Int32(bitPattern: call("PBGetCatInfoSync", [0x700])) == -43)
+        put(0x400 + 22, [0, 0])
+        #expect(Int32(bitPattern: call("PBDirCreateSync", [0x400])) == -44)
+        // A volume that is no guest's is nsvErr, and ".." is no name.
+        put(0x700 + 22, [0x00, 0x05])
+        #expect(Int32(bitPattern: call("PBGetCatInfoSync", [0x700])) == -35)
+        put(0x700 + 22, [0xff, 0x9b])
+        put(0x600, [2, 0x2e, 0x2e])
+        #expect(Int32(bitPattern: call("PBGetCatInfoSync", [0x700])) == -43)
+    }
+
+    @Test func runtimeCreatesAndOpensAResourceFileInPreferences() {
+        var runtime = ToolboxRuntime(files: [file])
+        var memory: [UInt32: UInt8] = [:]
+        func put(_ address: UInt32, _ bytes: [UInt8]) {
+            for (index, byte) in bytes.enumerated() { memory[address + UInt32(index)] = byte }
+        }
+        func get(_ address: UInt32, _ count: Int) -> [UInt8]? {
+            (0..<count).map { memory[address + UInt32($0)] ?? 0 }
+        }
+        func call(_ name: String, _ arguments: [UInt32]) -> UInt32 {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                for (index, value) in arguments.enumerated() { registers[index] = value }
+            }
+            #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector), frame: &frame,
+                readGuest: get, writeGuest: { address, bytes in put(address, bytes); return true }))
+            return frame.returnGPR
+        }
+        #expect(call("FindFolder", [0xffff, 0x7072_6566, 1, 0x100, 0x104]) == 0)
+        let preferences = get(0x104, 4)!.reduce(0) { $0 << 8 | UInt32($1) }
+        put(0x200, GuestFileManager.bytes(FileSpec(volume: -101, parent: DirectoryID(preferences), name: pascal("BBEdit Prefs"))))
+        // Not there: -1 and fnfErr.
+        #expect(call("FSpOpenResFile", [0x200, 3]) == 0xFFFF)
+        #expect(Int32(bitPattern: call("ResError", [])) == -43)
+        // FSpCreateResFile makes it, with an empty resource fork, and it opens.
+        _ = call("FSpCreateResFile", [0x200, 0x4242_4564, 0x5445_5854, 0])
+        #expect(call("ResError", []) == 0)
+        let reference = call("FSpOpenResFile", [0x200, 3])
+        #expect(reference != 0xFFFF && reference != 0)
+        #expect(call("ResError", []) == 0)
+        #expect(call("CurResFile", []) == reference)
+        // Making it again is dupFNErr; the catalog volume is write-protected.
+        _ = call("FSpCreateResFile", [0x200, 0x4242_4564, 0x5445_5854, 0])
+        #expect(Int32(bitPattern: call("ResError", [])) == -48)
+        put(0x300, GuestFileManager.bytes(FileSpec(volume: -100, parent: .root, name: pascal("New"))))
+        _ = call("FSpCreateResFile", [0x300, 0x4242_4564, 0x5445_5854, 0])
+        #expect(Int32(bitPattern: call("ResError", [])) == -44)
+    }
 }

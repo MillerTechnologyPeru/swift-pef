@@ -1,0 +1,198 @@
+import CMORA
+import Graphite
+
+/// The guest's GrafPorts and the calls that open, switch and change them. A port's record and its two
+/// region handles in guest memory are the truth, since programs read and write the fields themselves;
+/// each call reads the record, changes it as Mac OS 9.2.2 did (Graphite's ReferenceTests/Retro68,
+/// GrafPortCapture.c) and writes it back. Graphite `Port`s mirror them for the services that take one.
+struct GuestPorts {
+    /// The current port's address; 0 before any port is opened.
+    private(set) var current: UInt32 = 0
+    private var ports: [UInt32: Port] = [:]
+
+    /// The Graphite port for the current guest port.
+    var currentPort: Port? { ports[current] }
+
+    static let symbols: Set<String> = [
+        "SetPort", "GetPort", "OpenPort", "InitPort", "ClosePort", "SetOrigin", "PortSize", "MovePortTo",
+        "SetPortBits", "ClipRect", "SetClip", "GetClip", "LocalToGlobal", "GlobalToLocal",
+        "MoveTo", "Move", "GetPen", "HidePen", "ShowPen", "PenSize", "PenMode", "PenPat", "PenNormal",
+        "GetPenState", "SetPenState", "TextFont", "TextFace", "TextMode", "TextSize", "SpaceExtra",
+        "ForeColor", "BackColor", "BackPat",
+    ]
+
+    private static let wide = Rect(top: -32767, left: -32767, bottom: 32767, right: 32767)
+
+    private static func newRecord() -> GrafPortRecord {
+        GrafPortRecord(baseAddress: GuestQuickDrawGlobals.screenAddress,
+                       rowBytes: UInt16(GuestQuickDrawGlobals.screenRowBytes),
+                       bounds: GuestQuickDrawGlobals.screenBounds)
+    }
+
+    /// Returns false for a symbol this doesn't serve, and for a call that needs a current port when there
+    /// is none. `thePort` is the address of QuickDraw's thePort global, once InitGraf has given it.
+    mutating func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
+                           thePort: UInt32?) -> Bool {
+        guard Self.symbols.contains(symbol) else { return false }
+        let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+        let needsPort = !["SetPort", "GetPort", "OpenPort", "InitPort", "ClosePort"].contains(symbol)
+        if needsPort, current == 0 { return false }
+        heap.memory.clearFault()
+        do throws(MacError) {
+            try perform(symbol, a, &heap, thePort: thePort)
+        } catch {
+            // A refused access is the runner's fault to report.
+            heap.keepMemoryFault()
+        }
+        return true
+    }
+
+    private mutating func perform(_ symbol: String, _ a: [UInt32], _ heap: inout GuestHeap,
+                                  thePort: UInt32?) throws(MacError) {
+        func int16(_ value: UInt32) -> Int16 { Int16(truncatingIfNeeded: value) }
+        switch symbol {
+        case "GetPort":
+            try heap.memory.write(Self.long(current), at: a[0])
+        case "SetPort":
+            // SetPort(0) changed nothing.
+            guard a[0] != 0 else { return }
+            try select(a[0], try record(at: a[0], heap), &heap, thePort: thePort)
+        case "OpenPort", "InitPort":
+            var record = Self.newRecord()
+            if symbol == "OpenPort" {
+                record.visibleRegion = heap.newHandle(size: 10, clear: false)
+                record.clipRegion = heap.newHandle(size: 10, clear: false)
+                guard record.visibleRegion != 0, record.clipRegion != 0 else { throw .memoryFull }
+            } else {
+                let old = try self.record(at: a[0], heap)
+                (record.visibleRegion, record.clipRegion) = (old.visibleRegion, old.clipRegion)
+            }
+            try GuestRegionManager.store(Region(rect: record.bounds), in: record.visibleRegion, &heap)
+            try GuestRegionManager.store(Region(rect: Self.wide), in: record.clipRegion, &heap)
+            try heap.memory.write(record.bytes, at: a[0])
+            try select(a[0], record, &heap, thePort: thePort)
+        case "ClosePort":
+            let record = try self.record(at: a[0], heap)
+            heap.disposeHandle(record.visibleRegion)
+            heap.disposeHandle(record.clipRegion)
+            // A closed port that was current stayed current.
+            if a[0] != current { ports[a[0]] = nil }
+        case "LocalToGlobal", "GlobalToLocal":
+            let port = try mirror(current, record(at: current, heap), heap)
+            let point = try Self.point(at: a[0], heap)
+            let result = symbol == "LocalToGlobal" ? port.localToGlobal(point) : port.globalToLocal(point)
+            try heap.memory.write(Self.words(result.v, result.h), at: a[0])
+        case "GetClip":
+            let record = try record(at: current, heap)
+            try GuestRegionManager.store(try GuestRegionManager.load(record.clipRegion, &heap), in: a[0], &heap)
+        case "SetClip":
+            let record = try record(at: current, heap)
+            let region = try GuestRegionManager.load(a[0], &heap)
+            try GuestRegionManager.store(region, in: record.clipRegion, &heap)
+            ports[current]?.clipRegion = region
+        case "ClipRect":
+            let record = try record(at: current, heap)
+            let region = Region(rect: try Self.rect(at: a[0], heap))
+            try GuestRegionManager.store(region, in: record.clipRegion, &heap)
+            ports[current]?.clipRegion = region
+        case "GetPen":
+            let location = try record(at: current, heap).pen.location
+            try heap.memory.write(Self.words(location.v, location.h), at: a[0])
+        case "GetPenState":
+            // PenState: pnLoc, pnSize, pnMode, pnPat.
+            let pen = try record(at: current, heap).pen
+            let bytes = Self.words(pen.location.v, pen.location.h) + Self.words(pen.size.v, pen.size.h)
+                + Self.words(pen.mode.rawValue) + pen.pattern.rows
+            try heap.memory.write(bytes, at: a[0])
+        default:
+            var record = try record(at: current, heap)
+            let port = try mirror(current, record, heap)
+            switch symbol {
+            case "SetOrigin":
+                var visible = try GuestRegionManager.load(record.visibleRegion, &heap)
+                visible = visible.offsetBy(dh: int16(a[0]) &- port.portRect.left, dv: int16(a[1]) &- port.portRect.top)
+                try GuestRegionManager.store(visible, in: record.visibleRegion, &heap)
+                port.setOrigin(h: int16(a[0]), v: int16(a[1]))
+            case "PortSize": port.resize(width: int16(a[0]), height: int16(a[1]))
+            case "MovePortTo": port.move(toGlobalLeft: int16(a[0]), top: int16(a[1]))
+            case "SetPortBits":
+                // BitMap: baseAddr, rowBytes, bounds.
+                let bytes = try heap.memory.read(a[0], count: 14)
+                record.baseAddress = bytes[0 ..< 4].reduce(0) { $0 << 8 | UInt32($1) }
+                record.rowBytes = UInt16(bytes[4]) << 8 | UInt16(bytes[5])
+                port.pixelBounds = try Self.rect(at: a[0] + 6, heap)
+            case "MoveTo": port.move(to: Point(v: int16(a[1]), h: int16(a[0])))
+            case "Move": port.move(dh: int16(a[0]), dv: int16(a[1]))
+            case "HidePen": port.hidePen()
+            case "ShowPen": port.showPen()
+            case "PenSize": port.pen.size = Point(v: int16(a[1]), h: int16(a[0]))
+            case "PenMode": port.pen.mode = TransferMode(rawValue: int16(a[0]))
+            case "PenPat": port.pen.pattern = Pattern(try heap.memory.read(a[0], count: 8))
+            case "PenNormal": port.pen = PenState(location: port.pen.location, visibility: port.pen.visibility)
+            case "SetPenState":
+                let bytes = try heap.memory.read(a[0], count: 18)
+                port.pen.location = try Self.point(at: a[0], heap)
+                port.pen.size = try Self.point(at: a[0] + 4, heap)
+                port.pen.mode = TransferMode(rawValue: Int16(bitPattern: UInt16(bytes[8]) << 8 | UInt16(bytes[9])))
+                port.pen.pattern = Pattern(bytes[10 ..< 18])
+            case "TextFont": port.text.font = int16(a[0])
+            case "TextFace": port.text.face = UInt8(truncatingIfNeeded: a[0])
+            case "TextMode": port.text.mode = TransferMode(rawValue: int16(a[0]))
+            case "TextSize": port.text.size = int16(a[0])
+            case "SpaceExtra": port.text.spaceExtra = Fixed(rawValue: Int32(bitPattern: a[0]))
+            case "ForeColor": record.foreColor = Int32(bitPattern: a[0])
+            case "BackColor": record.backColor = Int32(bitPattern: a[0])
+            default: port.backPattern = Pattern(try heap.memory.read(a[0], count: 8)) // BackPat
+            }
+            port.store(in: &record)
+            port.apply(record)
+            try heap.memory.write(record.bytes, at: current)
+        }
+    }
+
+    private func record(at address: UInt32, _ heap: GuestHeap) throws(MacError) -> GrafPortRecord {
+        try GrafPortRecord(bytes: try heap.memory.read(address, count: GrafPortRecord.byteCount))
+    }
+
+    /// The Graphite port for the record at an address, brought up to date with it.
+    private mutating func mirror(_ address: UInt32, _ record: GrafPortRecord,
+                                 _ heap: GuestHeap) throws(MacError) -> Port {
+        let port = ports[address] ?? Port(portRect: record.portRect)
+        ports[address] = port
+        port.apply(record)
+        return port
+    }
+
+    private mutating func select(_ address: UInt32, _ record: GrafPortRecord, _ heap: inout GuestHeap,
+                                 thePort: UInt32?) throws(MacError) {
+        let port = try mirror(address, record, heap)
+        // A port the guest made by hand may have no regions yet.
+        if record.visibleRegion != 0, let visible = try? GuestRegionManager.load(record.visibleRegion, &heap) {
+            port.visibleRegion = visible
+        }
+        if record.clipRegion != 0, let clip = try? GuestRegionManager.load(record.clipRegion, &heap) {
+            port.clipRegion = clip
+        }
+        current = address
+        if let thePort { try heap.memory.write(Self.long(address), at: thePort) }
+    }
+
+    private static func long(_ value: UInt32) -> [UInt8] {
+        [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: value >> $0) }
+    }
+
+    private static func words(_ values: Int16...) -> [UInt8] {
+        values.flatMap { [UInt8(truncatingIfNeeded: $0 >> 8), UInt8(truncatingIfNeeded: $0)] }
+    }
+
+    private static func point(at address: UInt32, _ heap: GuestHeap) throws(MacError) -> Point {
+        let bytes = try heap.memory.read(address, count: 4)
+        return Point(v: Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1])),
+                     h: Int16(bitPattern: UInt16(bytes[2]) << 8 | UInt16(bytes[3])))
+    }
+
+    private static func rect(at address: UInt32, _ heap: GuestHeap) throws(MacError) -> Rect {
+        let topLeft = try point(at: address, heap), bottomRight = try point(at: address + 4, heap)
+        return Rect(top: topLeft.v, left: topLeft.h, bottom: bottomRight.v, right: bottomRight.h)
+    }
+}

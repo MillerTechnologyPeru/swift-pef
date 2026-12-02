@@ -467,6 +467,10 @@ struct ToolboxRuntime {
                 guestMemoryFault = ToolboxMemoryFault(address: arguments.0, write: true)
                 return false
             }
+        case "AddResource", "ChangedResource", "WriteResource", "RemoveResource", "SetResInfo", "GetResInfo",
+             "SetResAttrs", "GetResAttrs", "HomeResFile", "UpdateResFile", "CloseResFile":
+            guard let readGuest, let writeGuest else { return false }
+            guard serveResourceWrite(symbol.symbol, &frame, readGuest, writeGuest) else { return false }
         case "ResError":
             frame.returnGPR = UInt32(bitPattern: lastResourceError)
         case "Gestalt":
@@ -854,6 +858,105 @@ struct ToolboxRuntime {
             try? fragments.cancelPreparation(ticket)
             return false
         }
+    }
+
+    /// The resource a guest handle holds, if it holds one.
+    private func resource(of handle: UInt32) -> (key: GuestResourceKey, file: ResourceFile)? {
+        guard let entry = resourceHandles.first(where: { $0.value == handle }),
+              let file = resourceChain.file(entry.key.reference) else { return nil }
+        return (entry.key, file)
+    }
+
+    /// The Resource Manager's calls that change a file, on handles and file numbers, with the results
+    /// Mac OS 9.2.2 gave (Graphite's ResourceManagerWrites capture). False when guest memory faulted.
+    private mutating func serveResourceWrite(_ name: String, _ frame: inout MORAInvocationFrame,
+                                          _ readGuest: (UInt32, Int) -> [UInt8]?,
+                                          _ writeGuest: (UInt32, [UInt8]) -> Bool) -> Bool {
+        let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(4)) }
+        func fault(_ address: UInt32, _ write: Bool) -> Bool {
+            guestMemoryFault = ToolboxMemoryFault(address: address, write: write)
+            return false
+        }
+        func pascal(_ address: UInt32) -> PascalString?? {
+            guard address != 0 else { return .some(nil) }
+            guard let length = readGuest(address, 1), let bytes = readGuest(address &+ 1, Int(length[0])),
+                  bytes.count == Int(length[0]) else { return nil }
+            return .some(PascalString(bytes: bytes))
+        }
+        func contents(of handle: UInt32) -> [UInt8]? {
+            let size = Int(max(0, heap.handleSize(handle)))
+            guard heap.lastError == 0 else { return nil }
+            guard size > 0 else { return [] }
+            guard let master = readGuest(handle, 4), master.count == 4 else { return nil }
+            let pointer = master.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            return readGuest(pointer, size)
+        }
+        do throws(MacError) {
+            switch name {
+            case "UpdateResFile":
+                try resourceChain.update(Int16(truncatingIfNeeded: a[0]))
+            case "CloseResFile":
+                let reference = Int16(truncatingIfNeeded: a[0])
+                // 0 is the System file: nothing is closed.
+                if reference != 0 {
+                    try resourceChain.close(reference)
+                    resourceHandles = resourceHandles.filter { $0.key.reference != reference }
+                }
+            case "AddResource":
+                guard let label = pascal(a[3]) else { return fault(a[3], false) }
+                guard let file = resourceChain.file(resourceChain.current) else { throw .resourceFileNotFound }
+                guard resource(of: a[0]) == nil else { throw .addResourceFailed }
+                guard let bytes = contents(of: a[0]) else { return fault(a[0], false) }
+                let type = FourCharCode(a[1]), id = Int16(truncatingIfNeeded: a[2])
+                try file.add(Resource(type: type, id: id, name: label), bytes: bytes)
+                resourceHandles[GuestResourceKey(reference: resourceChain.current, type: type, id: id)] = a[0]
+            case "HomeResFile":
+                guard let found = resource(of: a[0]) else {
+                    frame.returnGPR = 0xFFFF
+                    lastResourceError = MacError.resourceNotFound.code
+                    return true
+                }
+                frame.returnGPR = UInt32(UInt16(bitPattern: found.key.reference))
+            default:
+                guard let found = resource(of: a[0]) else { throw .resourceNotFound }
+                let (key, file) = found
+                switch name {
+                case "ChangedResource", "WriteResource":
+                    guard let bytes = contents(of: a[0]) else { return fault(a[0], false) }
+                    if name == "ChangedResource" {
+                        try file.setBytes(bytes, type: key.type, id: key.id)
+                    } else {
+                        try file.writeResource(bytes, type: key.type, id: key.id)
+                    }
+                case "RemoveResource":
+                    try file.remove(type: key.type, id: key.id)
+                    resourceHandles[key] = nil
+                case "SetResInfo":
+                    guard let label = pascal(a[2]) else { return fault(a[2], false) }
+                    let id = Int16(truncatingIfNeeded: a[1])
+                    try file.setInfo(type: key.type, id: key.id, newID: id, name: label.map { .some($0) } ?? .none)
+                    resourceHandles[key] = nil
+                    resourceHandles[GuestResourceKey(reference: key.reference, type: key.type, id: id)] = a[0]
+                case "GetResInfo":
+                    guard let info = file.resource(type: key.type, id: key.id) else { throw .resourceNotFound }
+                    if a[1] != 0, !writeGuest(a[1], [UInt8(truncatingIfNeeded: info.id >> 8), UInt8(truncatingIfNeeded: info.id)]) {
+                        return fault(a[1], true)
+                    }
+                    if a[2] != 0, !writeGuest(a[2], (0 ..< 4).map { UInt8(truncatingIfNeeded: info.type.rawValue >> UInt32(24 - 8 * $0)) }) { return fault(a[2], true) }
+                    if a[3] != 0, !writeGuest(a[3], (info.name ?? PascalString()).lengthPrefixed) { return fault(a[3], true) }
+                case "SetResAttrs":
+                    try file.setAttributes(ResourceAttributes(rawValue: UInt8(truncatingIfNeeded: a[1])), type: key.type, id: key.id)
+                default: // GetResAttrs
+                    guard let info = file.resource(type: key.type, id: key.id) else { throw .resourceNotFound }
+                    frame.returnGPR = UInt32(info.attributes.rawValue)
+                }
+            }
+            lastResourceError = 0
+        } catch {
+            lastResourceError = error.code
+            if name == "GetResAttrs" { frame.returnGPR = 0 }
+        }
+        return true
     }
 
     /// Keep one loaded guest handle per resource until release or detach.

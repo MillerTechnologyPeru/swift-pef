@@ -158,4 +158,18 @@ import Testing
         _ = call("LMSetCurMap", [current], runtime: &runtime, write: write)
         #expect(call("CurResFile", [], runtime: &runtime, write: write) == current)
     }
+
+    @Test func universalProcQueuesTheGuestsRoutineWithItsArgumentsAndResultSize() throws {
+        var runtime = try runtime()
+        let write = { (_: UInt32, _: [UInt8]) in true }
+        // procInfo: a long result, then a word and a long parameter.
+        let procInfo: UInt32 = 3 << 4 | 2 << 6 | 3 << 8
+        _ = call("CallUniversalProc", [0x0100_2000, procInfo, 7, 9, 0xAAAA, 0xBBBB], runtime: &runtime, write: write)
+        let taken = runtime.takeAppleEventCallback()
+        let queued = try #require(taken)
+        #expect(queued.vector == 0x0100_2000 && queued.arguments == [7, 9] && queued.resultSize == 4)
+        #expect(runtime.takeAppleEventCallback() == nil)
+        // The application's resource file number is the file the runtime opened first.
+        #expect(call("LMGetCurApRefNum", [], runtime: &runtime, write: write) == call("CurResFile", [], runtime: &runtime, write: write))
+    }
 }

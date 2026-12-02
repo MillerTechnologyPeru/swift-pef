@@ -120,8 +120,14 @@ enum EmulatedPPCBackend {
                                     r3: child.r3, f1: child.f1, instructions: total)
                             }
                             state.timeBase = total
-                            // AppleEvent handlers return a signed 16-bit OSErr.
-                            frame.returnGPR = UInt32(bitPattern: Int32(Int16(truncatingIfNeeded: child.r3)))
+                            switch callback.resultSize {
+                            case nil: // AppleEvent handlers return a signed 16-bit OSErr.
+                                frame.returnGPR = UInt32(bitPattern: Int32(Int16(truncatingIfNeeded: child.r3)))
+                            case 1: frame.returnGPR = child.r3 & 0xFF
+                            case 2: frame.returnGPR = child.r3 & 0xFFFF
+                            case 4: frame.returnGPR = child.r3
+                            default: frame.returnGPR = 0
+                            }
                         } catch {
                             completeCallback()
                             if (error as? CallbackError) == .unsupportedRoutineDescriptor {

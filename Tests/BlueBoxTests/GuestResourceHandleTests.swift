@@ -141,4 +141,21 @@ import Testing
         _ = call("CloseResFile", [99], runtime: &runtime, write: write)
         #expect(resError() == -193)
     }
+
+    @Test func topMapHandleIsStableAndCurMapFollowsUseResFile() throws {
+        var runtime = try runtime()
+        let write = { (_: UInt32, _: [UInt8]) in true }
+        let top = call("LMGetTopMapHndl", [], runtime: &runtime, write: write)
+        #expect(top != 0)
+        #expect(call("LMGetTopMapHndl", [], runtime: &runtime, write: write) == top)
+        let current = call("CurResFile", [], runtime: &runtime, write: write)
+        #expect(call("LMGetCurMap", [], runtime: &runtime, write: write) == current)
+        // The file number is in the map, after the header's copy and the next map's handle.
+        let master = (0 ..< 4).reduce(UInt32(0)) { $0 << 8 | UInt32(shadow.bytes[top &+ UInt32($1)] ?? 0) }
+        let number = UInt32(shadow.bytes[master &+ 20] ?? 0) << 8 | UInt32(shadow.bytes[master &+ 21] ?? 0)
+        #expect(number == current)
+        _ = call("LMSetTopMapHndl", [top], runtime: &runtime, write: write)
+        _ = call("LMSetCurMap", [current], runtime: &runtime, write: write)
+        #expect(call("CurResFile", [], runtime: &runtime, write: write) == current)
+    }
 }

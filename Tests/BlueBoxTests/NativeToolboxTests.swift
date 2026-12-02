@@ -69,6 +69,15 @@ import Testing
         #expect(call(&toolbox, "FontScript", [], memory: memory) == 0)
     }
 
+    @Test func everyTrapAddressIsTheUnimplementedOne() throws {
+        let buffers = Buffers()
+        let memory = try NativeGuestMemory(regions: buffers.regions)
+        var toolbox = NativeToolbox()
+        let unimplemented = call(&toolbox, "GetToolTrapAddress", [0xa89f], memory: memory)
+        #expect(unimplemented != 0)
+        #expect(call(&toolbox, "GetOSTrapAddress", [0xa346], memory: memory) == unimplemented)
+    }
+
     @Test func memoryOutsideTheMappedRegionsFaults() throws {
         let buffers = Buffers()
         let memory = try NativeGuestMemory(regions: buffers.regions)

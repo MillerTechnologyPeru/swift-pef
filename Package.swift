@@ -94,7 +94,8 @@ let package = Package(
                 "CMusashi",
                 .product(name: "Graphite", package: "Graphite"),
                 .product(name: "GraphiteMemory", package: "Graphite"),
-                .product(name: "GraphiteMixedMode", package: "Graphite")
+                .product(name: "GraphiteMixedMode", package: "Graphite"),
+                .product(name: "GraphiteEvents", package: "Graphite")
             ]
         ),
         .testTarget(

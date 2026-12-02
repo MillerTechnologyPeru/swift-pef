@@ -12,6 +12,8 @@ struct GuestFile {
 /// never interpreted as host filesystem paths.
 struct GuestFileManager {
     static let volume: Int16 = -100
+    /// The POSIX volume of Graphite's file system, which BlueBox keeps from the guest.
+    static let hostVolume: Int16 = -101
     let catalog: SnapshotCatalog
     let files: FileSystem
 
@@ -31,7 +33,11 @@ struct GuestFileManager {
         }
         self.catalog = catalog ?? (try! SnapshotCatalog(volume: Self.volume, name: PascalString(bytes: Array("BlueBox".utf8)),
                                                         contents: []))
-        self.files = FileSystem(volume: Volume(reference: Self.volume, name: "BlueBox"))
+        // The guest's only volume is the catalog, mounted as volume -100. The file system's own POSIX volume
+        // has another number and is never given to the guest, so no call can reach the host's files.
+        let files = FileSystem(volume: Volume(reference: Self.hostVolume, name: "Host"))
+        try? files.mount(self.catalog)
+        self.files = files
     }
 
     static func spec(_ bytes: [UInt8]) throws(MacError) -> FileSpec {

@@ -100,4 +100,45 @@ import Testing
         #expect(empty != 0)
         #expect(call("GetHandleSize", [empty], runtime: &runtime, write: write) == 0)
     }
+
+    @Test func addsChangesRemovesAndDetachesResourcesOnHandles() throws {
+        var runtime = try runtime()
+        let write = { (_: UInt32, _: [UInt8]) in true }
+        func resError() -> Int32 { Int32(bitPattern: call("ResError", [], runtime: &runtime, write: write)) }
+        // A handle holding three bytes becomes a resource: AddResource, then a second add of the handle fails.
+        let handle = call("GetResource", [0x54455354, 0xFFFFFFF9], runtime: &runtime, write: write)
+        #expect(call("HomeResFile", [handle], runtime: &runtime, write: write) != 0xFFFF)
+        _ = call("DetachResource", [handle], runtime: &runtime, write: write)
+        #expect(call("HomeResFile", [handle], runtime: &runtime, write: write) == 0xFFFF)
+        #expect(resError() == -192)
+        _ = call("AddResource", [handle, 0x4E45_5720, 130, 0], runtime: &runtime, write: write)
+        #expect(resError() == 0)
+        #expect(call("HomeResFile", [handle], runtime: &runtime, write: write) == call("CurResFile", [], runtime: &runtime, write: write))
+        _ = call("AddResource", [handle, 0x4E45_5720, 131, 0], runtime: &runtime, write: write)
+        #expect(resError() == -194)
+        // A resource of that type and ID is there: AddResource refuses another handle.
+        let other = call("GetResource", [0x54455354, 0xFFFFFFF9], runtime: &runtime, write: write)
+        _ = call("AddResource", [other, 0x4E45_5720, 130, 0], runtime: &runtime, write: write)
+        #expect(resError() == -194)
+        _ = call("WriteResource", [other], runtime: &runtime, write: write)
+        #expect(resError() == 0)
+        // Attributes, ChangedResource and WriteResource take a resource handle only.
+        _ = call("SetResAttrs", [handle, 0x20], runtime: &runtime, write: write)
+        #expect(resError() == 0)
+        #expect(call("GetResAttrs", [handle], runtime: &runtime, write: write) & 0x20 == 0x20)
+        _ = call("ChangedResource", [handle], runtime: &runtime, write: write)
+        #expect(resError() == 0)
+        // RemoveResource takes the resource out and leaves the handle; releasing it is then resNotFound.
+        _ = call("RemoveResource", [handle], runtime: &runtime, write: write)
+        #expect(resError() == 0)
+        _ = call("ReleaseResource", [handle], runtime: &runtime, write: write)
+        #expect(resError() == -192)
+        #expect(call("HomeResFile", [handle], runtime: &runtime, write: write) == 0xFFFF)
+        #expect(resError() == -192)
+        // A bad file number: resFNotFound.
+        _ = call("UpdateResFile", [99], runtime: &runtime, write: write)
+        #expect(resError() == -193)
+        _ = call("CloseResFile", [99], runtime: &runtime, write: write)
+        #expect(resError() == -193)
+    }
 }

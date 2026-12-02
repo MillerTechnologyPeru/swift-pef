@@ -307,6 +307,24 @@ struct ToolboxRuntime {
                 lastResourceError = error.code
                 frame.returnGPR = 0
             }
+        case "GetIndPattern":
+            // GetIndPattern(pattern *, patListID, index): the index-th (from 1) pattern of a 'PAT#' resource.
+            guard let writeGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
+            do throws(MacError) {
+                let found = try resourceChain.get(type: "PAT#", id: Int16(truncatingIfNeeded: a[1]))
+                _ = loadResource(found)
+                let bytes = found.bytes ?? []
+                let index = Int(Int16(truncatingIfNeeded: a[2]))
+                let count = bytes.count >= 2 ? Int(bytes[0]) << 8 | Int(bytes[1]) : 0
+                // An index outside the list leaves the pattern alone.
+                if index >= 1, index <= count, bytes.count >= 2 + index * 8 {
+                    guard writeGuest(a[0], Array(bytes[(2 + (index - 1) * 8)..<(2 + index * 8)])) else {
+                        guestMemoryFault = ToolboxMemoryFault(address: a[0], write: true)
+                        return false
+                    }
+                }
+            } catch { lastResourceError = error.code }
         case "CurResFile":
             frame.returnGPR = UInt32(UInt16(bitPattern: resourceChain.current))
         case "UseResFile":

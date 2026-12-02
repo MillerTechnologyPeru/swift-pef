@@ -150,9 +150,11 @@ struct ToolboxRuntime {
             } catch let error as MacError {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             } catch { return false }
-        case "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "PBReadSync", "PBRead":
+        case "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "PBReadSync", "PBRead",
+             "PBGetCatInfoSync", "PBGetCatInfo", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
+             "PBDeleteSync", "PBHDeleteSync":
             guard let readGuest, let writeGuest else { return false }
-            if symbol.symbol == "PBRead" {
+            if symbol.symbol == "PBRead" || symbol.symbol == "PBGetCatInfo" {
                 let async = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[1] }
                 guard UInt8(truncatingIfNeeded: async) == 0 else { return false }
             }
@@ -454,6 +456,8 @@ struct ToolboxRuntime {
             }
         case "MaxApplZone":
             heap.maximizeApplicationZone()
+        case "ReserveMem":
+            heap.reserve(withUnsafeBytes(of: frame.gpr) { Int32(bitPattern: $0.bindMemory(to: UInt32.self)[0]) })
         case "MoreMasters":
             heap.moreMasters()
         case "NewPtr", "NewPtrClear", "NewHandle", "NewHandleClear", "NewEmptyHandle":
@@ -992,6 +996,29 @@ extension ToolboxRuntime {
                 throw error
             }
             frame.returnGPR = UInt32(bitPattern: outcome.result.code)
+        case "PBGetCatInfoSync", "PBGetCatInfo":
+            // Graphite's File Manager decides which item the call names and what it reports; the guest's
+            // record is written back whole, and the item's name through ioNamePtr when a position was asked for.
+            var param = try CatalogInfoParam(bytes: Coding.read(a[0], count: CatalogInfoParam.byteCount, using: read))
+            var name: PascalString?
+            if param.directoryIndex == 0, param.namePointer != 0 {
+                let length = try Coding.read(param.namePointer, count: 1, using: read)[0]
+                name = PascalString(bytes: try Coding.read(param.namePointer, count: Int(length) + 1, using: read).dropFirst())
+            }
+            if param.volume == 0 { param.volume = GuestFileManager.volume }
+            if param.directoryID == 0 { param.directoryID = DirectoryID.root.rawValue }
+            let outcome = fileManager.files.getCatalogInfo(param, name: name)
+            try Coding.write(a[0], bytes: outcome.param.bytes, using: write)
+            if let found = outcome.name, param.namePointer != 0 {
+                try Coding.write(param.namePointer, bytes: found.lengthPrefixed, using: write)
+            }
+            frame.returnGPR = UInt32(bitPattern: outcome.result.code)
+        case "PBDirCreateSync", "PBHCreateSync", "PBCreateSync", "PBDeleteSync", "PBHDeleteSync":
+            // BlueBox's volume is a read-only snapshot of the mounted files: like a write-protected disk,
+            // it refuses to make or remove anything, and the parameter block gets the error in ioResult.
+            let code = Int16(truncatingIfNeeded: MacError.writeProtected.code)
+            try Coding.write(a[0] + 16, bytes: [UInt8(UInt16(bitPattern: code) >> 8), UInt8(truncatingIfNeeded: code)], using: write)
+            frame.returnGPR = UInt32(bitPattern: MacError.writeProtected.code)
         case "FSpOpenDF", "FSpOpenRF":
             let spec = try GuestFileManager.spec(Coding.read(a[0], count: 70, using: read))
             let reference = try fileManager.open(spec, permission: Int8(truncatingIfNeeded: a[1]), resource: name == "FSpOpenRF")

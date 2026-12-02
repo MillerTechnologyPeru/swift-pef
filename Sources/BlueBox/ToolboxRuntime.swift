@@ -44,6 +44,7 @@ struct ToolboxRuntime {
     private var fragments = CodeFragmentRegistry<UInt32>()
     private var traps = GuestTrapTable()
     private var processes: ProcessManager
+    private var notifications = NotificationManager()
     private var currentZone: UInt32?
     private var curApNamePointer: UInt32?
     private var growZoneProcedure: UInt32 = 0
@@ -697,6 +698,43 @@ struct ToolboxRuntime {
             // Only a trap the table made an address for can be called; anything else is a real callback.
             guard let trap = traps.trap(at: a[0]), trap.isServed else { return false }
             frame.returnGPR = 0
+        case "NMInstall", "NMRemove":
+            // The request's NMRec is the guest's: Graphite's queue says which qLink and nmReserved fields to
+            // write. BlueBox has nothing to show a notification with, so a request waits in the queue unseen.
+            guard let readGuest, let writeGuest else { return false }
+            let record = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            guard let typeBytes = readGuest(record &+ 4, 2), typeBytes.count == 2 else {
+                guestMemoryFault = ToolboxMemoryFault(address: record &+ 4, write: false)
+                return false
+            }
+            let type = Int16(bitPattern: UInt16(typeBytes[0]) << 8 | UInt16(typeBytes[1]))
+            func word(_ value: UInt32) -> [UInt8] { [UInt8(value >> 24), UInt8(truncatingIfNeeded: value >> 16),
+                                                     UInt8(truncatingIfNeeded: value >> 8), UInt8(truncatingIfNeeded: value)] }
+            do throws(MacError) {
+                var links: [(address: UInt32, link: UInt32)]
+                var reserved: Int16?
+                if symbol.symbol == "NMInstall" {
+                    let installation = try notifications.install(at: record, type: type)
+                    links = installation.links
+                    reserved = installation.reserved
+                } else {
+                    links = try notifications.remove(at: record, type: type)
+                }
+                for write in links where !writeGuest(write.address, word(write.link)) {
+                    guestMemoryFault = ToolboxMemoryFault(address: write.address, write: true)
+                    return false
+                }
+                if let reserved {
+                    let bits = UInt16(bitPattern: reserved)
+                    guard writeGuest(record &+ 12, [UInt8(bits >> 8), UInt8(truncatingIfNeeded: bits)]) else {
+                        guestMemoryFault = ToolboxMemoryFault(address: record &+ 12, write: true)
+                        return false
+                    }
+                }
+                frame.returnGPR = 0
+            } catch {
+                frame.returnGPR = UInt32(bitPattern: error.code)
+            }
         case "LMGetCurApName":
             // CurApName is a Str31 in low memory: made once in the heap, with the application's name.
             guard let writeGuest else { return false }

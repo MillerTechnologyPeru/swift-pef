@@ -185,12 +185,12 @@ struct ToolboxRuntime {
         case "NewRoutineDescriptor":
             guard let writeGuest else { return false }
             let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
-            guard UInt8(truncatingIfNeeded: a[2]) == 1 else { return false }
             if a[0] == 0 { frame.returnGPR = 0; break }
             let pointer = heap.newPointer(size: Int32(GuestRoutineDescriptor.byteCount), clear: false)
             frame.returnGPR = pointer
             if pointer != 0 {
-                guard writeGuest(pointer, GuestRoutineDescriptor.bytes(vector: a[0], procInfo: a[1])) else {
+                guard writeGuest(pointer, GuestRoutineDescriptor.bytes(vector: a[0], procInfo: a[1],
+                                                                    isa: UInt8(truncatingIfNeeded: a[2]))) else {
                     heap.disposePointer(pointer)
                     guestMemoryFault = ToolboxMemoryFault(address: pointer, write: true)
                     return false
@@ -639,6 +639,10 @@ struct ToolboxRuntime {
             default:
                 frame.returnGPR = UInt32(UInt16(bitPattern: ScriptManager.systemScript))
             }
+        case "GetOSTrapAddress", "GetToolTrapAddress", "GetToolboxTrapAddress", "NGetTrapAddress":
+            // BlueBox has no trap table to hand out addresses from, so every trap, _Unimplemented's too,
+            // is at one address and a guest that compares trap addresses finds nothing implemented.
+            frame.returnGPR = Self.unimplementedTrapAddress
         case "SysBeep":
             // No sound is made: BlueBox has no speaker to drive.
             break
@@ -699,6 +703,9 @@ struct ToolboxRuntime {
     }
 
     /// Keep one loaded guest handle per resource until release or detach.
+    /// What GetOSTrapAddress and its kin answer for every trap number.
+    static let unimplementedTrapAddress: UInt32 = 0xf0ff_fff0
+
     private mutating func loadResource(_ found: ResourceChain.Found) -> UInt32 {
         let key = GuestResourceKey(reference: found.reference, type: found.resource.type, id: found.resource.id)
         if let handle = resourceHandles[key] {

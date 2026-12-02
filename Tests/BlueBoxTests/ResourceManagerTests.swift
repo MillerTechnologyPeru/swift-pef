@@ -62,6 +62,23 @@ import Graphite
         #expect(guest.runtime.cursor.current.data[0] == 0x8000)
     }
 
+    @Test func indexedPatternsComeFromPATListResources() throws {
+        var list: [UInt8] = [0, 2]
+        list += [0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55, 0xaa, 0x55]
+        list += [1, 2, 3, 4, 5, 6, 7, 8]
+        let fork = try ResourceMap.write([(resource: Resource(type: "PAT#", id: 128), bytes: list)])
+        var guest = try Guest(fork: fork)
+        _ = guest.call("GetIndPattern", [0x2000, 128, 2])
+        #expect((0 ..< 8).map { guest.memory[0x2000 + UInt32($0)] ?? 0 } == [1, 2, 3, 4, 5, 6, 7, 8])
+        // An index past the end leaves the pattern as it was.
+        _ = guest.call("GetIndPattern", [0x2000, 128, 3])
+        #expect(guest.memory[0x2000] == 1)
+        #expect(guest.call("ResError", []) == 0)
+        // A missing list is resNotFound.
+        _ = guest.call("GetIndPattern", [0x2000, 999, 1])
+        #expect(Int32(bitPattern: guest.call("ResError", [])) == -192)
+    }
+
     @Test func theApplicationsForkIsTheCurrentFile() throws {
         var guest = try Guest()
         // The file is open and current; a file made from bytes has a negative reference number.

@@ -37,6 +37,8 @@ struct ToolboxRuntime {
     private var resourceHandles: [GuestResourceKey: UInt32] = [:]
     /// The in-memory map handle the guest sees for each open resource file, by file number.
     private var mapHandles: [Int16: UInt32] = [:]
+    /// The Device Manager's unit table, with no drivers open.
+    private let deviceControlTable = DeviceControlTable()
     private(set) var pendingAlert: GuestAlert?
     let appleEventHandlers = GuestAppleEventHandlers()
     private var routineDescriptors: Set<UInt32> = []
@@ -786,6 +788,11 @@ struct ToolboxRuntime {
             } catch {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             }
+        case "GetDCtlEntry":
+            // BlueBox has no drivers: the unit table is empty, so every reference number gives a nil handle.
+            let number = Int16(truncatingIfNeeded: withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] })
+            guard deviceControlTable.entry(referenceNumber: number) == nil else { return false }
+            frame.returnGPR = 0
         case "LMGetTopMapHndl":
             // The handle of the in-memory map of the most recently opened file.
             guard writeGuest != nil else { return false }

@@ -367,4 +367,46 @@ import Testing
         #expect(Int32(bitPattern: call("PBHGetVolParmsSync", [0x700])) == -35)
         #expect(get(0x700 + 40, 4) == [0, 0, 0, 9])
     }
+
+    @Test func runtimeGivesVolumesDesktopDatabasesWithNothingInThem() {
+        var runtime = ToolboxRuntime(files: [file])
+        var memory: [UInt32: UInt8] = [:]
+        func put(_ address: UInt32, _ bytes: [UInt8]) {
+            for (index, byte) in bytes.enumerated() { memory[address + UInt32(index)] = byte }
+        }
+        func get(_ address: UInt32, _ count: Int) -> [UInt8]? {
+            (0..<count).map { memory[address + UInt32($0)] ?? 0 }
+        }
+        func call(_ name: String, _ arguments: [UInt32]) -> UInt32 {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                for (index, value) in arguments.enumerated() { registers[index] = value }
+            }
+            #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector), frame: &frame,
+                readGuest: get, writeGuest: { address, bytes in put(address, bytes); return true }))
+            return frame.returnGPR
+        }
+        // PBDTGetPath of the default volume: a positive ioDTRefNum (24), the same the second time.
+        put(0x700, [UInt8](repeating: 0, count: 100))
+        #expect(call("PBDTGetPath", [0x700]) == 0)
+        let reference = get(0x700 + 24, 2)!
+        #expect(reference != [0, 0] && reference[0] < 0x80)
+        put(0x700 + 24, [0, 0])
+        #expect(call("PBDTGetPath", [0x700]) == 0)
+        #expect(get(0x700 + 24, 2) == reference)
+        // A lookup through it finds nothing; through another number, rfNumErr.
+        put(0x800, [UInt8](repeating: 0, count: 100))
+        put(0x800 + 24, reference)
+        #expect(Int32(bitPattern: call("PBDTGetAPPLSync", [0x800])) == -5012)
+        #expect(get(0x800 + 16, 2) == [0xEC, 0x6C])
+        put(0x800 + 24, [0x03, 0xE7])
+        #expect(Int32(bitPattern: call("PBDTGetIconSync", [0x800])) == -51)
+        // A volume that isn't there: nsvErr, and ioDTRefNum is left alone.
+        put(0x900, [UInt8](repeating: 0, count: 100))
+        put(0x900 + 22, [0xFB, 0x2E])
+        put(0x900 + 24, [0x12, 0x34])
+        #expect(Int32(bitPattern: call("PBDTGetPath", [0x900])) == -35)
+        #expect(get(0x900 + 24, 2) == [0x12, 0x34])
+    }
 }

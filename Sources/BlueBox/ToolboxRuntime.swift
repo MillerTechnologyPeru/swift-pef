@@ -43,6 +43,8 @@ struct ToolboxRuntime {
     /// can't yet load other fragments, so no other library is available.
     private var fragments = CodeFragmentRegistry<UInt32>()
     private var traps = GuestTrapTable()
+    private var currentZone: UInt32?
+    private var growZoneProcedure: UInt32 = 0
     private var appleEventDescriptors = GuestAppleEventDescriptors()
     private var launchEventAvailable = true
     private var deliveredAppleEventRecord: [UInt8]?
@@ -513,6 +515,22 @@ struct ToolboxRuntime {
             frame.returnGPR = heap.largestBlock
         case "MemError":
             frame.returnGPR = UInt32(bitPattern: Int32(heap.lastError))
+        case "GetZone", "SetZone", "ApplicationZone", "SystemZone":
+            // BlueBox has the application heap and a system zone that isn't one it allocates from; a
+            // zone is told by its header's address, and a guest that reads past that gets a memory fault.
+            switch symbol.symbol {
+            case "GetZone": frame.returnGPR = currentZone ?? GuestHeap.address
+            case "ApplicationZone": frame.returnGPR = GuestHeap.address
+            case "SystemZone": frame.returnGPR = GuestHeap.systemZoneAddress
+            default: currentZone = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            }
+            heap.clearError()
+        case "SetGrowZone":
+            // The application heap is fixed and never grows, so a grow-zone function is kept and never asked.
+            growZoneProcedure = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            heap.clearError()
+        case "GetGrowZone":
+            frame.returnGPR = growZoneProcedure
         case "FreeMem":
             frame.returnGPR = heap.freeBytes
         case "InitDialogs":
@@ -625,7 +643,7 @@ struct ToolboxRuntime {
             quickDraw.currentPort = nil
             quickDraw.currentDevice = quickDraw.mainDevice
             quickDraw.random = QuickDrawRandom(seed: 1)
-        case "GetScriptVariable", "GetScriptManagerVariable", "FontScript", "IntlScript":
+        case "GetScriptVariable", "GetScriptManagerVariable", "FontScript", "IntlScript", "FontToScript":
             // Short arguments arrive in the low half of their registers.
             let registers = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
             func short(_ value: UInt32) -> Int16 { Int16(truncatingIfNeeded: value) }

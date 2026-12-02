@@ -157,7 +157,7 @@ struct ToolboxRuntime {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             } catch { return false }
         case "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "PBReadSync", "PBRead",
-             "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
+             "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBHGetVolParmsSync", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
              "PBDeleteSync", "PBHDeleteSync", "FSpCreate", "FSpDirCreate", "FSpDelete", "FSpRename", "FSpCatMove",
              "FSpSetFLock", "FSpRstFLock":
             guard let readGuest, let writeGuest else { return false }
@@ -1272,6 +1272,20 @@ extension ToolboxRuntime {
             if let found = outcome.name, param.namePointer != 0 {
                 try Coding.write(param.namePointer, bytes: found.lengthPrefixed, using: write)
             }
+            frame.returnGPR = UInt32(bitPattern: outcome.result.code)
+        case "PBHGetVolParmsSync":
+            // ioVRefNum (22), ioBuffer (32) and ioReqCount (36); Graphite says what goes into the buffer and
+            // ioActCount (40), and for a volume that isn't there leaves both alone.
+            let block = try Coding.read(a[0], count: 44, using: read)
+            func word(_ offset: Int) -> UInt32 { Coding.word(Array(block[offset ..< offset + 4])) }
+            let volume = Int16(bitPattern: UInt16(block[22]) << 8 | UInt16(block[23]))
+            let outcome = fileManager.files.volumeParameters(volume: volume, requestCount: Int32(bitPattern: word(36)))
+            if let actual = outcome.actualCount {
+                if !outcome.buffer.isEmpty { try Coding.write(word(32), bytes: outcome.buffer, using: write) }
+                try Coding.write(a[0] + 40, bytes: Coding.word(UInt32(bitPattern: actual)), using: write)
+            }
+            let code = Int16(truncatingIfNeeded: outcome.result.code)
+            try Coding.write(a[0] + 16, bytes: [UInt8(UInt16(bitPattern: code) >> 8), UInt8(truncatingIfNeeded: code)], using: write)
             frame.returnGPR = UInt32(bitPattern: outcome.result.code)
         case "PBGetCatInfoSync", "PBGetCatInfo":
             // Graphite's File Manager decides which item the call names and what it reports; the guest's

@@ -14,11 +14,13 @@ enum NativePEFRunner {
                     entry: BlueBoxEntry = .main,
                     resolveData: (GuestImport) -> UInt32? = { _ in nil },
                     additionalRegions: [NativeMemoryRegion] = [],
+                    prepared: (NativePEFImage) -> Void = { _ in },
                     dispatchImport: @escaping (GuestImport, inout MORAInvocationFrame, NativeGuestMemory) -> Bool
     ) throws -> NativeFragmentReport {
         let image = try NativePEFImage(bytes: bytes, resolveData: resolveData)
         // Reject an absent selected entry before entering an initializer with side effects.
         _ = try image.transitionVector(for: entry)
+        prepared(image)
         let context = try NativeLaunchContext(bytes: bytes, application: application)
         return try withExtendedLifetime(context) {
             try execute(entry: entry, hasInitializer: image.entries.initialize != nil,

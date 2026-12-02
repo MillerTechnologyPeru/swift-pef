@@ -103,6 +103,10 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
+        if GuestRegionManager.dispatch(symbol.symbol, frame: &frame, heap: &heap) {
+            handledImportCount += 1
+            return true
+        }
         switch symbol.symbol {
         case "FindSymbol", "CountSymbols", "GetIndSymbol", "GetSharedLibrary":
             guard let readGuest, let writeGuest else { return false }

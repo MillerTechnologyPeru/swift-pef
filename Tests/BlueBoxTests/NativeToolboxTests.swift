@@ -56,6 +56,19 @@ import Testing
         #expect(toolbox.runtime.guestMemoryFault == nil)
     }
 
+    @Test func scriptManagerAnswersForRoman() throws {
+        let buffers = Buffers()
+        let memory = try NativeGuestMemory(regions: buffers.regions)
+        var toolbox = NativeToolbox()
+        // Only the low halves of the registers are the shorts; the high halves are ignored.
+        #expect(call(&toolbox, "GetScriptVariable", [0xdead_0000, 0xbeef_0054], memory: memory) == 12)
+        #expect(call(&toolbox, "GetScriptVariable", [0, 78], memory: memory) == 0x0016_000c)
+        #expect(call(&toolbox, "GetScriptVariable", [0, 4], memory: memory) == 0xffff_ffff)
+        #expect(call(&toolbox, "GetScriptVariable", [1, 84], memory: memory) == 0)
+        #expect(call(&toolbox, "GetScriptManagerVariable", [0], memory: memory) == 0x0710)
+        #expect(call(&toolbox, "FontScript", [], memory: memory) == 0)
+    }
+
     @Test func memoryOutsideTheMappedRegionsFaults() throws {
         let buffers = Buffers()
         let memory = try NativeGuestMemory(regions: buffers.regions)

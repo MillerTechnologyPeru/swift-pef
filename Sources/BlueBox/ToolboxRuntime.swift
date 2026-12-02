@@ -43,6 +43,7 @@ struct ToolboxRuntime {
     /// can't yet load other fragments, so no other library is available.
     private var fragments = CodeFragmentRegistry<UInt32>()
     private var traps = GuestTrapTable()
+    private var processes: ProcessManager
     private var currentZone: UInt32?
     private var growZoneProcedure: UInt32 = 0
     private var appleEventDescriptors = GuestAppleEventDescriptors()
@@ -65,6 +66,7 @@ struct ToolboxRuntime {
          ticks: @escaping () -> UInt32 = { SystemClock.ticks }) {
         self.ticks = ticks
         fileManager = GuestFileManager(files: files)
+        processes = GuestProcessManager.standard(applicationName: files.first?.name)
         resourceChain = ResourceChain(fileSystem: fileManager.files)
         if let resources, let bytes = try? resources.write() { _ = try? resourceChain.open(bytes: bytes) }
         if let fragmentSymbols {
@@ -515,6 +517,17 @@ struct ToolboxRuntime {
             frame.returnGPR = heap.largestBlock
         case "MemError":
             frame.returnGPR = UInt32(bitPattern: Int32(heap.lastError))
+        case "GetCurrentProcess", "GetFrontProcess", "GetNextProcess", "GetProcessInformation", "SameProcess",
+             "SetFrontProcess":
+            guard let readGuest, let writeGuest else { return false }
+            switch GuestProcessManager.dispatch(symbol.symbol, frame: &frame, processes: &processes,
+                                                freeMemory: heap.freeBytes, read: readGuest, write: writeGuest) {
+            case .handled: break
+            case .unsupported: return false
+            case .fault(let fault):
+                guestMemoryFault = fault
+                return false
+            }
         case "GetZone", "SetZone", "ApplicationZone", "SystemZone":
             // BlueBox has the application heap and a system zone that isn't one it allocates from; a
             // zone is told by its header's address, and a guest that reads past that gets a memory fault.

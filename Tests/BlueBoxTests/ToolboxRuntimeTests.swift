@@ -174,6 +174,31 @@ import Testing
         }
     }
 
+    @Test func findsFontNumbersByName() {
+        var runtime = ToolboxRuntime()
+        for (name, expected): (String, [UInt8]) in [
+            ("Chicago", [0, 0]), ("geneva", [0, 3]), ("No Such Font", [0, 0])
+        ] {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                registers[0] = 0x100
+                registers[1] = 0x200
+            }
+            let text = [UInt8(name.utf8.count)] + Array(name.utf8)
+            var result: [UInt8] = []
+            let handled = runtime.dispatch(symbol("GetFNum"), frame: &frame, readGuest: { address, count in
+                address >= 0x100 ? Array(text[Int(address - 0x100)...].prefix(count)) : nil
+            }, writeGuest: { address, bytes in
+                #expect(address == 0x200)
+                result = bytes
+                return true
+            })
+            #expect(handled)
+            #expect(result == expected, "\(name)")
+        }
+    }
+
     @Test func reportsRejectedFontNameWrite() {
         var runtime = ToolboxRuntime()
         var frame = MORAInvocationFrame()

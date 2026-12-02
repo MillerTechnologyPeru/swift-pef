@@ -8,7 +8,7 @@ import Glibc
 import Darwin
 #endif
 
-let usage = "Usage: bluebox [--max-instructions N] [--entry main|init|term] [--framebuffer output.ppm] <PEF-or-MacBinary-path>"
+let usage = "Usage: bluebox [--max-instructions N] [--entry main|init|term] [--framebuffer output.ppm] [--trace-imports] <PEF-or-MacBinary-path>"
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments.contains("--help") || arguments.contains("-h") {
     print(usage)
@@ -20,6 +20,7 @@ do {
     var limit = 100_000
     var entry = BlueBoxEntry.main
     var framebufferPath: String?
+    let traceImports = arguments.contains("--trace-imports")
     var index = 0
     while index < arguments.count {
         let argument = arguments[index]
@@ -40,6 +41,7 @@ do {
                 entry = value
             }
         } else {
+            guard argument != "--trace-imports" else { index += 1; continue }
             guard !argument.hasPrefix("--"), path == nil else { throw BlueBoxError.invalidArguments(usage) }
             path = argument
         }
@@ -57,17 +59,28 @@ do {
         throw BlueBoxError.invalidArguments("Native PPC32 execution does not yet support framebuffer capture")
     }
     var unsupported: GuestImport?
-    var handled: UInt64 = 0
+    let toolboxMemory = try NativeToolboxMemory()
+    let resources = try application.resourceFork.map { try ResourceFile(bytes: $0) }
+    var toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file])
+    let fragmentName = PascalString(bytes: Array(file.name.utf8))
     let report = try application.dataFork.withUnsafeBytes { bytes in
-        try NativePEFRunner.run(bytes: bytes, application: file, entry: entry) { imported, frame, _ in
-            guard GraphiteClockImports.dispatch(imported, frame: &frame) else {
+        try NativePEFRunner.run(bytes: bytes, application: file, entry: entry,
+                                resolveData: NativeToolbox.resolveData,
+                                additionalRegions: toolboxMemory.regions,
+                                prepared: { image in
+            toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file],
+                                    image: image, name: fragmentName)
+        }) { imported, frame, memory in
+            if traceImports { print("import \(imported.library):\(imported.symbol)") }
+            guard toolbox.dispatch(imported, frame: &frame, memory: memory) else {
                 unsupported = imported
                 return false
             }
-            handled += 1
+            if traceImports { print("  -> \(hex(frame.returnGPR))") }
             return true
         }
     }
+    let handled = toolbox.runtime.handledImportCount
     print("Native \(report.entry.rawValue): r3=\(report.r3), f1=\(report.f1)")
     if let error = report.initializationError {
         print("Fragment initialization failed with OSErr \(error)")
@@ -75,7 +88,10 @@ do {
     if let unsupported {
         print("Unsupported import \(unsupported.library):\(unsupported.symbol)")
     }
-    print("Serviced \(handled) Graphite imports")
+    if let fault = toolbox.runtime.guestMemoryFault {
+        print("Guest memory \(fault.write ? "write" : "read") refused at \(hex(fault.address))")
+    }
+    print("Serviced \(handled) Toolbox imports")
     exit(report.call.status == MORA_STATUS_SUCCESS && report.initializationError == nil ? 0 : 1)
     #else
     let report = try application.dataFork.withUnsafeBytes { bytes in

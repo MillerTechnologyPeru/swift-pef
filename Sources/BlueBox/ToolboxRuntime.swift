@@ -32,6 +32,8 @@ struct ToolboxRuntime {
     /// The Resource Manager's chain of open resource files, over the File Manager's file system.
     private let resourceChain: ResourceChain
     private(set) var lastResourceError: Int32 = 0
+    /// The file number of the application's own resource file (CurApRefNum), 0 when it has none.
+    private var applicationReference: Int16 = 0
     private var resourceHandles: [GuestResourceKey: UInt32] = [:]
     /// The in-memory map handle the guest sees for each open resource file, by file number.
     private var mapHandles: [Int16: UInt32] = [:]
@@ -72,7 +74,7 @@ struct ToolboxRuntime {
         fileManager = GuestFileManager(files: files)
         processes = GuestProcessManager.standard(applicationName: files.first?.name)
         resourceChain = ResourceChain(fileSystem: fileManager.files)
-        if let resources, let bytes = try? resources.write() { _ = try? resourceChain.open(bytes: bytes) }
+        if let resources, let bytes = try? resources.write() { applicationReference = (try? resourceChain.open(bytes: bytes)) ?? 0 }
         if let fragmentSymbols {
             // A fresh registry gives the first connection ID 1, the one the
             // CFM init block names.
@@ -731,10 +733,22 @@ struct ToolboxRuntime {
                                                                : symbol.symbol != "SetOSTrapAddress"
             traps.patch(UInt16(truncatingIfNeeded: a[1]), toolbox: isToolbox, to: a[0])
         case "CallOSTrapUniversalProc", "CallUniversalProc":
-            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(1)) }
-            // Only a trap the table made an address for can be called; anything else is a real callback.
-            guard let trap = traps.trap(at: a[0]), trap.isServed else { return false }
-            frame.returnGPR = 0
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self)) }
+            // A trap the table made an address for is served here; any other pointer is a routine of the guest's
+            // own, which the runner calls with the registers after the procInfo (CallUniversalProc only).
+            if let trap = traps.trap(at: a[0]) {
+                guard trap.isServed else { return false }
+                frame.returnGPR = 0
+            } else if symbol.symbol == "CallUniversalProc" {
+                // ProcInfo: the result's size in bits 4-5, then two bits for each parameter's size.
+                let procInfo = a[1]
+                var count = 0
+                while count < 6, (procInfo >> UInt32(6 + 2 * count)) & 3 != 0 { count += 1 }
+                let size: UInt8 = [0, 1, 2, 4][Int((procInfo >> 4) & 3)]
+                pendingAppleEventCallback = GuestPPCInvocation(vector: a[0], arguments: Array(a[2 ..< 2 + count]),
+                                                               resultSize: size)
+                frame.returnGPR = 0
+            } else { return false }
         case "NMInstall", "NMRemove":
             // The request's NMRec is the guest's: Graphite's queue says which qLink and nmReserved fields to
             // write. BlueBox has nothing to show a notification with, so a request waits in the queue unseen.
@@ -780,6 +794,8 @@ struct ToolboxRuntime {
             // The search starts at that map. Graphite's chain has one starting point, CurMap's, so this moves it.
             let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
             if let reference = mapHandles.first(where: { $0.value == handle })?.key { try? resourceChain.use(reference) }
+        case "LMGetCurApRefNum":
+            frame.returnGPR = UInt32(UInt16(bitPattern: applicationReference))
         case "LMGetCurMap":
             frame.returnGPR = UInt32(UInt16(bitPattern: resourceChain.current))
         case "LMSetCurMap":

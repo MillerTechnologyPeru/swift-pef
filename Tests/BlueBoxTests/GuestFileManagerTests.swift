@@ -334,4 +334,37 @@ import Testing
         put(0x700 + 28, [0, 3])
         #expect(Int32(bitPattern: call("PBHGetVInfoSync", [0x700])) == -35)
     }
+
+    @Test func runtimeAnswersGetVolParms() {
+        var runtime = ToolboxRuntime(files: [file])
+        var memory: [UInt32: UInt8] = [:]
+        func put(_ address: UInt32, _ bytes: [UInt8]) {
+            for (index, byte) in bytes.enumerated() { memory[address + UInt32(index)] = byte }
+        }
+        func get(_ address: UInt32, _ count: Int) -> [UInt8]? {
+            (0..<count).map { memory[address + UInt32($0)] ?? 0 }
+        }
+        func call(_ name: String, _ arguments: [UInt32]) -> UInt32 {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                for (index, value) in arguments.enumerated() { registers[index] = value }
+            }
+            #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector), frame: &frame,
+                readGuest: get, writeGuest: { address, bytes in put(address, bytes); return true }))
+            return frame.returnGPR
+        }
+        // ioVRefNum (22), ioBuffer (32), ioReqCount (36) and ioActCount (40).
+        put(0x700, [UInt8](repeating: 0, count: 44))
+        put(0x700 + 32, [0, 0, 0x09, 0x00])
+        put(0x700 + 36, [0, 0, 0, 64])
+        #expect(call("PBHGetVolParmsSync", [0x700]) == 0)
+        #expect(get(0x700 + 40, 4) == [0, 0, 0, 24])
+        #expect(get(0x900, 6) == [0, 3, 0x91, 0xE4, 0x9F, 0xFC])
+        // A volume that isn't there: nsvErr, and the count is left alone.
+        put(0x700 + 22, [0xFB, 0x2E])
+        put(0x700 + 40, [0, 0, 0, 9])
+        #expect(Int32(bitPattern: call("PBHGetVolParmsSync", [0x700])) == -35)
+        #expect(get(0x700 + 40, 4) == [0, 0, 0, 9])
+    }
 }

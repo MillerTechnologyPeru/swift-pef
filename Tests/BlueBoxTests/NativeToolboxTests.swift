@@ -67,6 +67,8 @@ import Testing
         #expect(call(&toolbox, "GetScriptVariable", [1, 84], memory: memory) == 0)
         #expect(call(&toolbox, "GetScriptManagerVariable", [0], memory: memory) == 0x0710)
         #expect(call(&toolbox, "FontScript", [], memory: memory) == 0)
+        // Every font is Roman's, as there is only the one script.
+        #expect(call(&toolbox, "FontToScript", [22], memory: memory) == 0)
     }
 
     @Test func trapAddressesComeFromTheTable() throws {
@@ -87,6 +89,22 @@ import Testing
         _ = call(&toolbox, "SetOSTrapAddress", [hwPriv, 0xa198], memory: memory)
         // A served trap can be called through its address; the register arguments don't matter to a no-op.
         #expect(call(&toolbox, "CallOSTrapUniversalProc", [hwPriv, 0x5e67_1822, 9, 0xa198], memory: memory) == 0)
+    }
+
+    @Test func zonesAreTheApplicationHeapAndTheSystemOne() throws {
+        let buffers = Buffers()
+        let memory = try NativeGuestMemory(regions: buffers.regions)
+        var toolbox = NativeToolbox()
+        let application = call(&toolbox, "ApplicationZone", [], memory: memory)
+        let system = call(&toolbox, "SystemZone", [], memory: memory)
+        #expect(application == GuestHeap.address)
+        #expect(system != application)
+        #expect(call(&toolbox, "GetZone", [], memory: memory) == application)
+        _ = call(&toolbox, "SetZone", [system], memory: memory)
+        #expect(call(&toolbox, "GetZone", [], memory: memory) == system)
+        #expect(call(&toolbox, "MemError", [], memory: memory) == 0)
+        _ = call(&toolbox, "SetGrowZone", [0x1234_5678], memory: memory)
+        #expect(call(&toolbox, "GetGrowZone", [], memory: memory) == 0x1234_5678)
     }
 
     @Test func memoryOutsideTheMappedRegionsFaults() throws {

@@ -23,10 +23,11 @@ enum GuestRoutineDescriptor {
     static let byteCount = RoutineDescriptor.size(records: 1)
     static let appleEventHandlerProcInfo: UInt32 = 0x00000FE0
 
-    /// What NewRoutineDescriptor makes for a PowerPC routine.
-    static func bytes(vector: UInt32, procInfo: UInt32) -> [UInt8] {
+    /// What NewRoutineDescriptor makes: one record with the ISA as passed. A 68k routine is made as
+    /// asked, though calling it back is unsupported (`resolve` refuses it).
+    static func bytes(vector: UInt32, procInfo: UInt32, isa: UInt8 = 1) -> [UInt8] {
         RoutineDescriptor(procedure: vector, procedureInformation: ProcedureInformation(rawValue: procInfo),
-                          isa: .powerPC).bytes
+                          isa: InstructionSetArchitecture(rawValue: isa)).bytes
     }
 
     /// The transition vector a callback pointer reaches. A pointer that isn't a descriptor is a

@@ -154,7 +154,8 @@ struct ToolboxRuntime {
             } catch { return false }
         case "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "PBReadSync", "PBRead",
              "PBGetCatInfoSync", "PBGetCatInfo", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
-             "PBDeleteSync", "PBHDeleteSync":
+             "PBDeleteSync", "PBHDeleteSync", "FSpCreate", "FSpDirCreate", "FSpDelete", "FSpRename", "FSpCatMove",
+             "FSpSetFLock", "FSpRstFLock":
             guard let readGuest, let writeGuest else { return false }
             if symbol.symbol == "PBRead" || symbol.symbol == "PBGetCatInfo" {
                 let async = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[1] }
@@ -333,6 +334,36 @@ struct ToolboxRuntime {
                         return false
                     }
                 }
+            } catch { lastResourceError = error.code }
+        case "FSpOpenResFile":
+            // FSpOpenResFile(spec, permission): the file's reference number, or -1 and ResError.
+            guard let readGuest else { return false }
+            let r = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            guard let bytes = readGuest(r[0], 70) else {
+                guestMemoryFault = ToolboxMemoryFault(address: r[0], write: false)
+                return false
+            }
+            do throws(MacError) {
+                let reference = try fileManager.openResourceFile(GuestFileManager.spec(bytes),
+                                                                 permission: Int8(truncatingIfNeeded: r[1]), in: resourceChain)
+                lastResourceError = 0
+                frame.returnGPR = UInt32(UInt16(bitPattern: reference))
+            } catch {
+                lastResourceError = error.code
+                frame.returnGPR = 0xFFFF
+            }
+        case "FSpCreateResFile":
+            // FSpCreateResFile(spec, creator, fileType, scriptTag): no result but ResError's.
+            guard let readGuest else { return false }
+            let r = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
+            guard let bytes = readGuest(r[0], 70) else {
+                guestMemoryFault = ToolboxMemoryFault(address: r[0], write: false)
+                return false
+            }
+            do throws(MacError) {
+                try fileManager.createResourceFile(GuestFileManager.spec(bytes), creator: FourCharCode(r[1]),
+                                                   type: FourCharCode(r[2]), in: resourceChain)
+                lastResourceError = 0
             } catch { lastResourceError = error.code }
         case "CurResFile":
             frame.returnGPR = UInt32(UInt16(bitPattern: resourceChain.current))
@@ -750,12 +781,22 @@ struct ToolboxRuntime {
             }
             frame.returnGPR = curApNamePointer ?? 0
         case "FindFolder":
-            // The guest's one volume is a read-only snapshot of the mounted files with no System Folder or any
-            // special folder in it, and Graphite's FindFolder gives host paths, which stay from the guest:
-            // a folder that isn't there is fnfErr, and one asked to be made is refused as a write-protected
-            // disk refuses it. The folder's outputs are left as they were.
-            let create = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[2] } & 0xff != 0
-            frame.returnGPR = UInt32(bitPattern: (create ? MacError.writeProtected : MacError.fileNotFound).code)
+            // FindFolder(vRefNum, folderType, createFolder, foundVRefNum, foundDirID): the folders of a System
+            // Folder are in the scratch volume, made with it, so one asked to be made is already there. A
+            // type with no folder is fnfErr, and the outputs are left as they were.
+            guard let writeGuest else { return false }
+            let r = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(5)) }
+            guard let found = fileManager.folder(type: r[1]) else {
+                frame.returnGPR = UInt32(bitPattern: MacError.fileNotFound.code)
+                break
+            }
+            let volume = UInt16(bitPattern: found.volume)
+            guard writeGuest(r[3], [UInt8(volume >> 8), UInt8(truncatingIfNeeded: volume)]),
+                  writeGuest(r[4], GuestAppleEventDescriptors.word(found.directory)) else {
+                guestMemoryFault = ToolboxMemoryFault(address: r[3], write: true)
+                return false
+            }
+            frame.returnGPR = 0
         case "SysBeep":
             // No sound is made: BlueBox has no speaker to drive.
             break
@@ -1069,20 +1110,62 @@ extension ToolboxRuntime {
                 let length = try Coding.read(param.namePointer, count: 1, using: read)[0]
                 name = PascalString(bytes: try Coding.read(param.namePointer, count: Int(length) + 1, using: read).dropFirst())
             }
-            if param.volume == 0 { param.volume = GuestFileManager.volume }
-            if param.directoryID == 0 { param.directoryID = DirectoryID.root.rawValue }
-            let outcome = fileManager.files.getCatalogInfo(param, name: name)
+            let outcome = fileManager.catalogInfo(param, name: name)
             try Coding.write(a[0], bytes: outcome.param.bytes, using: write)
             if let found = outcome.name, param.namePointer != 0 {
                 try Coding.write(param.namePointer, bytes: found.lengthPrefixed, using: write)
             }
             frame.returnGPR = UInt32(bitPattern: outcome.result.code)
         case "PBDirCreateSync", "PBHCreateSync", "PBCreateSync", "PBDeleteSync", "PBHDeleteSync":
-            // BlueBox's volume is a read-only snapshot of the mounted files: like a write-protected disk,
-            // it refuses to make or remove anything, and the parameter block gets the error in ioResult.
-            let code = Int16(truncatingIfNeeded: MacError.writeProtected.code)
+            // The parameter block's ioNamePtr (18), ioVRefNum (22) and ioDirID (48) name the item; the result
+            // goes to ioResult (16), and a folder made gives its ID in ioDirID.
+            let block = try Coding.read(a[0], count: 52, using: read)
+            func word(_ offset: Int) -> UInt32 { Coding.word(Array(block[offset ..< offset + 4])) }
+            let namePointer = word(18)
+            let volume = Int16(bitPattern: UInt16(block[22]) << 8 | UInt16(block[23]))
+            let directory = name == "PBCreateSync" || name == "PBDeleteSync" ? 0 : word(48)
+            var item = PascalString(bytes: [])
+            if namePointer != 0 {
+                let length = try Coding.read(namePointer, count: 1, using: read)[0]
+                item = PascalString(bytes: try Coding.read(namePointer, count: Int(length) + 1, using: read).dropFirst())
+            }
+            var error = MacError.success
+            do {
+                let kind: GuestFileManager.Change = name == "PBDirCreateSync" ? .createDirectory
+                    : name.hasSuffix("CreateSync") ? .createFile : .delete
+                if let made = try fileManager.change(kind, volume: volume, directory: directory, name: item) {
+                    try Coding.write(a[0] + 48, bytes: Coding.word(made), using: write)
+                }
+            } catch let thrown as MacError { error = thrown }
+            let code = Int16(truncatingIfNeeded: error.code)
             try Coding.write(a[0] + 16, bytes: [UInt8(UInt16(bitPattern: code) >> 8), UInt8(truncatingIfNeeded: code)], using: write)
-            frame.returnGPR = UInt32(bitPattern: MacError.writeProtected.code)
+            frame.returnGPR = UInt32(bitPattern: error.code)
+        case "FSpCreate", "FSpDirCreate", "FSpDelete", "FSpRename", "FSpCatMove", "FSpSetFLock", "FSpRstFLock":
+            // The spec's volume is the catalog, which refuses writes, or the scratch volume, where Graphite's
+            // File Manager gives the results Mac OS 9.2.2 does.
+            let spec = try GuestFileManager.spec(Coding.read(a[0], count: 70, using: read))
+            guard spec.volume == GuestFileManager.scratchVolume else { throw MacError.writeProtected }
+            let routed = try fileManager.route(spec, allowingPath: name == "FSpCreate" || name == "FSpDirCreate")
+            switch name {
+            case "FSpCreate":
+                try fileManager.files.createFile(routed, creator: FourCharCode(a[1]), type: FourCharCode(a[2]))
+            case "FSpDirCreate":
+                let made = try fileManager.files.createDirectory(routed)
+                try Coding.write(a[2], bytes: Coding.word(fileManager.unrouted(made.rawValue)), using: write)
+            case "FSpDelete": try fileManager.files.delete(routed)
+            case "FSpRename":
+                let length = try Coding.read(a[1], count: 1, using: read)[0]
+                let new = PascalString(bytes: try Coding.read(a[1], count: Int(length) + 1, using: read).dropFirst())
+                // A colon in a new name is renameErr from Graphite; "." and ".." are never names.
+                guard new.bytes != [0x2E], new.bytes != [0x2E, 0x2E], !new.bytes.contains(0) else { throw MacError.fileNotFound }
+                try fileManager.files.rename(routed, to: new)
+            case "FSpCatMove":
+                let target = try GuestFileManager.spec(Coding.read(a[1], count: 70, using: read))
+                guard target.volume == GuestFileManager.scratchVolume else { throw MacError.fileNotFound }
+                try fileManager.files.catMove(routed, into: fileManager.route(target))
+            case "FSpSetFLock": try fileManager.files.lock(routed)
+            default: try fileManager.files.unlock(routed)
+            }
         case "FSpOpenDF", "FSpOpenRF":
             let spec = try GuestFileManager.spec(Coding.read(a[0], count: 70, using: read))
             let reference = try fileManager.open(spec, permission: Int8(truncatingIfNeeded: a[1]), resource: name == "FSpOpenRF")
@@ -1105,11 +1188,12 @@ extension ToolboxRuntime {
         case "FSMakeFSSpec":
             // FSMakeFSSpec(vRefNum, dirID, fileName, spec): the spec is made even for a file that isn't there.
             let length = try Coding.read(a[2], count: 1, using: read)[0]
-            let name = try Coding.read(a[2], count: Int(length) + 1, using: read).dropFirst()
-            let (spec, exists) = try fileManager.catalog.makeSpec(
-                volume: reference == 0 ? GuestFileManager.volume : reference,
-                directory: DirectoryID(a[1] == 0 ? DirectoryID.root.rawValue : a[1]), name: PascalString(bytes: Array(name)))
-            try Coding.write(a[3], bytes: GuestFileManager.bytes(spec), using: write)
+            let item = PascalString(bytes: Array(try Coding.read(a[2], count: Int(length) + 1, using: read).dropFirst()))
+            let routed = try fileManager.route(volume: reference, directory: a[1], name: item)
+            let (spec, exists) = routed.volume == GuestFileManager.scratchVolume
+                ? try fileManager.files.makeSpec(volume: routed.volume, directory: Int32(bitPattern: routed.directory), name: item)
+                : try fileManager.catalog.makeSpec(volume: routed.volume, directory: DirectoryID(routed.directory), name: item)
+            try Coding.write(a[3], bytes: GuestFileManager.bytes(fileManager.unrouted(spec)), using: write)
             if !exists { throw MacError.fileNotFound }
         default: throw MacError.unimplemented
         }

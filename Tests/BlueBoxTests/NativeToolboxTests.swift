@@ -117,13 +117,27 @@ import Testing
         #expect(Int32(bitPattern: call(&toolbox, "MemError", [], memory: memory)) == -108)
     }
 
-    @Test func specialFoldersAreNotOnTheReadOnlyVolume() throws {
+    @Test func specialFoldersAreOnTheScratchVolume() throws {
         let buffers = Buffers()
         let memory = try NativeGuestMemory(regions: buffers.regions)
         var toolbox = NativeToolbox()
-        // FindFolder(kOnSystemDisk, 'pref', kDontCreateFolder, ...): not found; asked to create: refused.
-        #expect(Int32(bitPattern: call(&toolbox, "FindFolder", [0xffff, 0x7072_6566, 0, 0x100, 0x104], memory: memory)) == -43)
-        #expect(Int32(bitPattern: call(&toolbox, "FindFolder", [0xffff, 0x7072_6566, 1, 0x100, 0x104], memory: memory)) == -44)
+        let output = GuestHeap.address + 0x2000
+        // FindFolder(kOnSystemDisk, 'pref', kDontCreateFolder, ...) and again asked to create: the same
+        // folder of the scratch volume, whose root is folder 2.
+        var found: [(Int16, UInt32)] = []
+        for create: UInt32 in [0, 1] {
+            #expect(call(&toolbox, "FindFolder", [0xffff, 0x7072_6566, create, output, output + 4], memory: memory) == 0)
+            let bytes = memory.read(at: output, count: 8)!
+            found.append((Int16(bitPattern: UInt16(bytes[0]) << 8 | UInt16(bytes[1])),
+                          bytes[4...].reduce(0) { $0 << 8 | UInt32($1) }))
+        }
+        #expect(found[0] == found[1])
+        #expect(found[0].0 == -101)
+        #expect(found[0].1 > 2)
+        // A type with no folder is fnfErr, and the outputs are left as they were.
+        memory.write(at: output, bytes: [UInt8](repeating: 0xAA, count: 8))
+        #expect(Int32(bitPattern: call(&toolbox, "FindFolder", [0xffff, 0x7a7a_7a7a, 0, output, output + 4], memory: memory)) == -43)
+        #expect(memory.read(at: output, count: 8) == [UInt8](repeating: 0xAA, count: 8))
     }
 
     @Test func systemZoneBlocksComeFromTheHeap() throws {

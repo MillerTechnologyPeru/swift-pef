@@ -12,10 +12,13 @@ struct GuestFile {
 /// never interpreted as host filesystem paths.
 struct GuestFileManager {
     static let volume: Int16 = -100
-    /// The POSIX volume of Graphite's file system, which BlueBox keeps from the guest.
-    static let hostVolume: Int16 = -101
+    /// The writable volume: a folder of the host's made for the run, whose root is folder 2 to the guest.
+    static let scratchVolume: Int16 = -101
     let catalog: SnapshotCatalog
     let files: FileSystem
+    let sandbox: GuestSandbox
+    /// The sandbox root's folder ID in Graphite's file system, which the guest sees as 2.
+    let rootID: DirectoryID
 
     /// Files whose names HFS would refuse (empty, over 31 bytes, with a colon or a duplicate) aren't mounted.
     init(files: [GuestFile] = []) {
@@ -33,11 +36,117 @@ struct GuestFileManager {
         }
         self.catalog = catalog ?? (try! SnapshotCatalog(volume: Self.volume, name: PascalString(bytes: Array("BlueBox".utf8)),
                                                         contents: []))
-        // The guest's only volume is the catalog, mounted as volume -100. The file system's own POSIX volume
-        // has another number and is never given to the guest, so no call can reach the host's files.
-        let files = FileSystem(volume: Volume(reference: Self.hostVolume, name: "Host"))
+        // The guest has two volumes: the catalog, mounted as -100, read-only, and the scratch volume, -101,
+        // which is Graphite's POSIX volume. That one is the host's whole file system, so every call is
+        // routed first (`route`): to its volume, a folder inside the sandbox and a name that stays there.
+        let sandbox = GuestSandbox()!
+        let files = FileSystem(defaultFolder: sandbox.root, knownFolders: [sandbox.root],
+                               folders: FolderLocations { _ in nil },
+                               volume: Volume(reference: Self.scratchVolume, name: "Scratch"))
         try? files.mount(self.catalog)
         self.files = files
+        self.sandbox = sandbox
+        self.rootID = files.directoryID(ofFolder: sandbox.root) ?? .root
+    }
+
+    // MARK: Keeping the guest in the sandbox
+
+    /// A name the guest can give on the scratch volume: one item of a folder. A colon would make it a path,
+    /// which could name the host's root or go up a folder, and "." and ".." are folders the sandbox is in.
+    static func isPlainName(_ name: PascalString) -> Bool {
+        !name.bytes.contains(UInt8(ascii: ":")) && name.bytes != [0x2E] && name.bytes != [0x2E, 0x2E]
+            && !name.bytes.contains(0)
+    }
+
+    /// Whether a host path is the sandbox or inside it.
+    private func isInside(_ path: String) -> Bool {
+        path == sandbox.root || path.hasPrefix(sandbox.root + "/")
+    }
+
+    /// The volume and folder a guest's call names, as Graphite's file system takes them. Volume 0 is the
+    /// catalog, as before; folder 0 and 2 on the scratch volume are the sandbox's root; any other folder
+    /// has to be one inside it. Anything else is nsvErr or dirNFErr, and a name that isn't plain fnfErr
+    /// (`allowingPath` leaves it to a create, which refuses a colon itself).
+    func route(volume: Int16, directory: UInt32, name: PascalString? = nil,
+               allowingPath: Bool = false) throws(MacError) -> (volume: Int16, directory: UInt32) {
+        let volume = volume == 0 ? Self.volume : volume
+        switch volume {
+        case Self.volume:
+            return (volume, directory == 0 ? DirectoryID.root.rawValue : directory)
+        case Self.scratchVolume:
+            if let name, !Self.isPlainName(name), !(allowingPath && !name.bytes.isEmpty && name.bytes != [0x2E]
+                && name.bytes != [0x2E, 0x2E] && !name.bytes.contains(0)) { throw .fileNotFound }
+            if directory == 0 || directory == DirectoryID.root.rawValue { return (volume, rootID.rawValue) }
+            guard let path = files.path(ofDirectory: DirectoryID(directory)), isInside(path) else { throw .directoryNotFound }
+            return (volume, directory)
+        default:
+            throw .noSuchVolume
+        }
+    }
+
+    /// A spec from the guest, as Graphite takes it.
+    func route(_ spec: FileSpec, allowingPath: Bool = false) throws(MacError) -> FileSpec {
+        let routed = try route(volume: spec.volume, directory: spec.parent.rawValue, name: spec.name, allowingPath: allowingPath)
+        return FileSpec(volume: routed.volume, parent: DirectoryID(routed.directory), name: spec.name)
+    }
+
+    /// A folder ID for the guest: the sandbox's root is 2.
+    func unrouted(_ id: UInt32) -> UInt32 {
+        id == rootID.rawValue ? DirectoryID.root.rawValue : id
+    }
+
+    /// A spec for the guest.
+    func unrouted(_ spec: FileSpec) -> FileSpec {
+        guard spec.volume == Self.scratchVolume else { return spec }
+        return FileSpec(volume: spec.volume, parent: DirectoryID(unrouted(spec.parent.rawValue)), name: spec.name)
+    }
+
+    /// FindFolder: the folder of a type on the scratch volume, whose volume and ID go to the guest.
+    func folder(type: UInt32) -> (volume: Int16, directory: UInt32)? {
+        guard let path = GuestSandbox.folders.first(where: { $0.type == type })?.path,
+              let id = files.directoryID(ofFolder: sandbox.root + "/" + path) else { return nil }
+        return (Self.scratchVolume, unrouted(id.rawValue))
+    }
+
+    /// The Catalog Manager's reads: PBGetCatInfo, with Graphite deciding what it reports.
+    func catalogInfo(_ guest: CatalogInfoParam, name: PascalString?) -> (param: CatalogInfoParam, name: PascalString?, result: MacError) {
+        var param = guest
+        do {
+            let routed = try route(volume: guest.volume, directory: guest.directoryID,
+                                   name: guest.directoryIndex == 0 ? name : nil)
+            param.volume = routed.volume
+            param.directoryID = routed.directory
+        } catch {
+            var failed = guest
+            failed.result = Int16(truncatingIfNeeded: error.code)
+            return (failed, nil, error)
+        }
+        let found = files.getCatalogInfo(param, name: name)
+        var result = found.param
+        if param.volume == Self.scratchVolume, found.result == .success {
+            // The sandbox's root is folder 2 and its parent 1; the guest's own volume and ID stay as given.
+            let isRoot = result.directoryID == rootID.rawValue
+            result.directoryID = unrouted(result.directoryID)
+            result.parentID = isRoot ? DirectoryID.rootParent.rawValue : unrouted(result.parentID)
+        }
+        return (result, found.name, found.result)
+    }
+
+    /// A call that makes or removes an item. The catalog volume is write-protected; on the scratch volume
+    /// Graphite's File Manager decides the result. A folder made gives its ID.
+    enum Change { case createFile, createDirectory, delete }
+
+    @discardableResult
+    func change(_ change: Change, volume: Int16, directory: UInt32, name: PascalString) throws(MacError) -> UInt32? {
+        if (volume == 0 ? Self.volume : volume) == Self.volume { throw .writeProtected }
+        let routed = try route(volume: volume, directory: directory, name: name, allowingPath: change != .delete)
+        let spec = FileSpec(volume: routed.volume, parent: DirectoryID(routed.directory), name: name)
+        switch change {
+        case .createFile: try files.createFile(spec, creator: FourCharCode(0), type: FourCharCode(0))
+        case .createDirectory: return unrouted(try files.createDirectory(spec).rawValue)
+        case .delete: try files.delete(spec)
+        }
+        return nil
     }
 
     static func spec(_ bytes: [UInt8]) throws(MacError) -> FileSpec {
@@ -58,8 +167,33 @@ struct GuestFileManager {
 
     func open(_ spec: FileSpec, permission: Int8, resource: Bool) throws(MacError) -> Int16 {
         guard (0...4).contains(permission) else { throw .parameter }
+        if spec.volume == Self.scratchVolume {
+            return try files.open(route(spec), fork: resource ? .resource : .data,
+                                  permission: ForkPermission(permission)).reference
+        }
         return try files.open(resolved(spec), in: catalog, fork: resource ? .resource : .data,
                               permission: ForkPermission(permission)).reference
+    }
+
+    /// FSpOpenResFile: a file's resource fork, made the current resource file. A scratch file's is opened
+    /// in place, so what the guest changes is kept; a catalog file's is its snapshot.
+    func openResourceFile(_ spec: FileSpec, permission: Int8, in chain: ResourceChain) throws(MacError) -> Int16 {
+        guard (0...4).contains(permission) else { throw .parameter }
+        if spec.volume == Self.scratchVolume {
+            let routed = try route(spec)
+            guard let path = files.path(of: routed) else { throw .directoryNotFound }
+            return try chain.open(path, fork: .resource, permission: ForkPermission(permission))
+        }
+        return try chain.open(bytes: try catalog.file(resolved(spec)).resourceFork)
+    }
+
+    /// FSpCreateResFile: a file with an empty resource fork, made if it isn't there. The catalog refuses.
+    func createResourceFile(_ spec: FileSpec, creator: FourCharCode, type: FourCharCode,
+                            in chain: ResourceChain) throws(MacError) {
+        guard spec.volume == Self.scratchVolume else { throw .writeProtected }
+        let routed = try route(spec)
+        guard let path = files.path(of: routed) else { throw .directoryNotFound }
+        try chain.create(path, finderInfo: FinderInfo(type: type, creator: creator))
     }
 
     func close(_ reference: Int16) throws(MacError) { try files.close(reference) }

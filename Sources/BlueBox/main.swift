@@ -106,7 +106,7 @@ do {
         try BlueBoxRunner.run(bytes: bytes, resourceFork: application.resourceFork,
                              captureFramebuffer: framebufferPath != nil,
                              applicationFile: file,
-                             entry: entry, maxInstructions: limit)
+                             entry: entry, maxInstructions: limit, traceImports: traceImports)
     }
     print("Loaded \(report.sectionCount) sections; entry=\(hex(report.codeAddress)), toc=\(hex(report.toc)), sp=\(hex(report.initialStackPointer))")
     print(report.diagnostic)

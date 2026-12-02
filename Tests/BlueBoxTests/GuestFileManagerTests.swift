@@ -111,4 +111,42 @@ import Testing
         #expect(call("FSClose", [2]) == 0)
         #expect(Int32(bitPattern: call("FSClose", [2])) == -51)
     }
+
+    @Test func catalogInformationAndWriteProtectedCreates() {
+        var runtime = ToolboxRuntime(files: [file])
+        var memory: [UInt32: UInt8] = [:]
+        func put(_ address: UInt32, _ bytes: [UInt8]) {
+            for (index, byte) in bytes.enumerated() { memory[address + UInt32(index)] = byte }
+        }
+        func get(_ address: UInt32, _ count: Int) -> [UInt8]? {
+            let bytes = (0..<count).compactMap { memory[address + UInt32($0)] ?? 0 }
+            return bytes.count == count ? bytes : nil
+        }
+        func call(_ name: String, _ arguments: [UInt32]) -> UInt32 {
+            var frame = MORAInvocationFrame()
+            withUnsafeMutableBytes(of: &frame.gpr) { bytes in
+                let registers = bytes.bindMemory(to: UInt32.self)
+                for (index, value) in arguments.enumerated() { registers[index] = value }
+            }
+            #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector), frame: &frame,
+                readGuest: get, writeGuest: { address, bytes in put(address, bytes); return true }))
+            return frame.returnGPR
+        }
+        // The first item of the volume's root folder, by position: ioFDirIndex 1, ioNamePtr to hold its name.
+        put(0x400, [UInt8](repeating: 0, count: CatalogInfoParam.byteCount))
+        put(0x400 + 18, [0, 0, 0x05, 0x00])
+        put(0x400 + 28, [0, 1])
+        #expect(call("PBGetCatInfoSync", [0x400]) == 0)
+        #expect(get(0x500, 1) == [UInt8(file.name.bytes.count)])
+        #expect(get(0x400 + 16, 2) == [0, 0])
+        // A name that isn't there is fnfErr, in ioResult too.
+        put(0x400 + 28, [0, 0])
+        put(0x400 + 48, [0, 0, 0, 0])   // the call left the file's own ID in ioDirID
+        put(0x600, [4, 0x6e, 0x6f, 0x70, 0x65])
+        put(0x400 + 18, [0, 0, 0x06, 0x00])
+        #expect(Int32(bitPattern: call("PBGetCatInfoSync", [0x400])) == -43)
+        // The volume is read-only: creates are refused as on a write-protected disk.
+        #expect(Int32(bitPattern: call("PBDirCreateSync", [0x400])) == -44)
+        #expect(get(0x400 + 16, 2) == [0xff, 0xd4])
+    }
 }

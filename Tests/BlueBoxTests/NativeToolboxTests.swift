@@ -69,13 +69,24 @@ import Testing
         #expect(call(&toolbox, "FontScript", [], memory: memory) == 0)
     }
 
-    @Test func everyTrapAddressIsTheUnimplementedOne() throws {
+    @Test func trapAddressesComeFromTheTable() throws {
         let buffers = Buffers()
         let memory = try NativeGuestMemory(regions: buffers.regions)
         var toolbox = NativeToolbox()
         let unimplemented = call(&toolbox, "GetToolTrapAddress", [0xa89f], memory: memory)
-        #expect(unimplemented != 0)
-        #expect(call(&toolbox, "GetOSTrapAddress", [0xa346], memory: memory) == unimplemented)
+        #expect(unimplemented == GuestTrapTable.unimplementedAddress)
+        // Flags above an OS trap's low byte don't change which trap it is.
+        let hwPriv = call(&toolbox, "GetOSTrapAddress", [0xa198], memory: memory)
+        #expect(hwPriv != unimplemented)
+        #expect(call(&toolbox, "GetOSTrapAddress", [0x98], memory: memory) == hwPriv)
+        // A trap nothing here knows is _Unimplemented's.
+        #expect(call(&toolbox, "GetOSTrapAddress", [0xa0ee], memory: memory) == unimplemented)
+        // A patched trap is at the guest's address, and a call to it is the guest's own code to run.
+        _ = call(&toolbox, "SetOSTrapAddress", [0x0123_4560, 0xa198], memory: memory)
+        #expect(call(&toolbox, "GetOSTrapAddress", [0xa198], memory: memory) == 0x0123_4560)
+        _ = call(&toolbox, "SetOSTrapAddress", [hwPriv, 0xa198], memory: memory)
+        // A served trap can be called through its address; the register arguments don't matter to a no-op.
+        #expect(call(&toolbox, "CallOSTrapUniversalProc", [hwPriv, 0x5e67_1822, 9, 0xa198], memory: memory) == 0)
     }
 
     @Test func memoryOutsideTheMappedRegionsFaults() throws {

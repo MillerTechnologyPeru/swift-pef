@@ -606,6 +606,21 @@ struct ToolboxRuntime {
             quickDraw.currentPort = nil
             quickDraw.currentDevice = quickDraw.mainDevice
             quickDraw.random = QuickDrawRandom(seed: 1)
+        case "GetScriptVariable", "GetScriptManagerVariable", "FontScript", "IntlScript":
+            // Short arguments arrive in the low half of their registers.
+            let registers = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            func short(_ value: UInt32) -> Int16 { Int16(truncatingIfNeeded: value) }
+            switch symbol.symbol {
+            case "GetScriptVariable":
+                let value = ScriptManager.scriptVariable(script: short(registers[0]),
+                                                         selector: ScriptVariable(rawValue: short(registers[1])))
+                frame.returnGPR = UInt32(truncatingIfNeeded: value)
+            case "GetScriptManagerVariable":
+                let value = ScriptManager.managerVariable(ScriptManagerVariable(rawValue: short(registers[0])))
+                frame.returnGPR = UInt32(truncatingIfNeeded: value)
+            default:
+                frame.returnGPR = UInt32(UInt16(bitPattern: ScriptManager.systemScript))
+            }
         case "SysBeep":
             // No sound is made: BlueBox has no speaker to drive.
             break

@@ -42,6 +42,7 @@ struct ToolboxRuntime {
     /// BlueBox serves, exporting the imports the application resolved. BlueBox
     /// can't yet load other fragments, so no other library is available.
     private var fragments = CodeFragmentRegistry<UInt32>()
+    private var traps = GuestTrapTable()
     private var appleEventDescriptors = GuestAppleEventDescriptors()
     private var launchEventAvailable = true
     private var deliveredAppleEventRecord: [UInt8]?
@@ -640,9 +641,22 @@ struct ToolboxRuntime {
                 frame.returnGPR = UInt32(UInt16(bitPattern: ScriptManager.systemScript))
             }
         case "GetOSTrapAddress", "GetToolTrapAddress", "GetToolboxTrapAddress", "NGetTrapAddress":
-            // BlueBox has no trap table to hand out addresses from, so every trap, _Unimplemented's too,
-            // is at one address and a guest that compares trap addresses finds nothing implemented.
-            frame.returnGPR = Self.unimplementedTrapAddress
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            // NGetTrapAddress(trapNum, trapType): type 1 is a Toolbox trap, 0 an OS trap.
+            let isToolbox = symbol.symbol == "NGetTrapAddress" ? UInt8(truncatingIfNeeded: a[1]) == 1
+                                                               : symbol.symbol != "GetOSTrapAddress"
+            frame.returnGPR = traps.address(of: UInt16(truncatingIfNeeded: a[0]), toolbox: isToolbox)
+        case "SetOSTrapAddress", "SetToolTrapAddress", "SetToolboxTrapAddress", "NSetTrapAddress":
+            // SetOSTrapAddress(address, trapNum); NSetTrapAddress(address, trapNum, trapType).
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
+            let isToolbox = symbol.symbol == "NSetTrapAddress" ? UInt8(truncatingIfNeeded: a[2]) == 1
+                                                               : symbol.symbol != "SetOSTrapAddress"
+            traps.patch(UInt16(truncatingIfNeeded: a[1]), toolbox: isToolbox, to: a[0])
+        case "CallOSTrapUniversalProc", "CallUniversalProc":
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(1)) }
+            // Only a trap the table made an address for can be called; anything else is a real callback.
+            guard let trap = traps.trap(at: a[0]), trap.isServed else { return false }
+            frame.returnGPR = 0
         case "SysBeep":
             // No sound is made: BlueBox has no speaker to drive.
             break
@@ -703,9 +717,6 @@ struct ToolboxRuntime {
     }
 
     /// Keep one loaded guest handle per resource until release or detach.
-    /// What GetOSTrapAddress and its kin answer for every trap number.
-    static let unimplementedTrapAddress: UInt32 = 0xf0ff_fff0
-
     private mutating func loadResource(_ found: ResourceChain.Found) -> UInt32 {
         let key = GuestResourceKey(reference: found.reference, type: found.resource.type, id: found.resource.id)
         if let handle = resourceHandles[key] {

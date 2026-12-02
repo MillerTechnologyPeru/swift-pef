@@ -33,6 +33,8 @@ struct ToolboxRuntime {
     private let resourceChain: ResourceChain
     private(set) var lastResourceError: Int32 = 0
     private var resourceHandles: [GuestResourceKey: UInt32] = [:]
+    /// The in-memory map handle the guest sees for each open resource file, by file number.
+    private var mapHandles: [Int16: UInt32] = [:]
     private(set) var pendingAlert: GuestAlert?
     let appleEventHandlers = GuestAppleEventHandlers()
     private var routineDescriptors: Set<UInt32> = []
@@ -770,6 +772,18 @@ struct ToolboxRuntime {
             } catch {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             }
+        case "LMGetTopMapHndl":
+            // The handle of the in-memory map of the most recently opened file.
+            guard writeGuest != nil else { return false }
+            frame.returnGPR = topMapHandle()
+        case "LMSetTopMapHndl":
+            // The search starts at that map. Graphite's chain has one starting point, CurMap's, so this moves it.
+            let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            if let reference = mapHandles.first(where: { $0.value == handle })?.key { try? resourceChain.use(reference) }
+        case "LMGetCurMap":
+            frame.returnGPR = UInt32(UInt16(bitPattern: resourceChain.current))
+        case "LMSetCurMap":
+            try? resourceChain.use(Int16(truncatingIfNeeded: withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }))
         case "LMGetCurApName":
             // CurApName is a Str31 in low memory: made once in the heap, with the application's name.
             guard let writeGuest else { return false }
@@ -860,6 +874,27 @@ struct ToolboxRuntime {
         }
     }
 
+    /// TopMapHndl: a handle to the newest open file's map, which has the header's copy, a handle to the next
+    /// (older) map, the file number and the file's attributes, and the type list's and names' offsets.
+    private mutating func topMapHandle() -> UInt32 {
+        let open = Array(resourceChain.searched(oneFile: false))
+        var next: UInt32 = 0
+        for entry in open.reversed() {
+            if let existing = mapHandles[entry.reference] { next = existing; continue }
+            var bytes = [UInt8](repeating: 0, count: 28)
+            for index in 0 ..< 4 { bytes[16 + index] = UInt8(truncatingIfNeeded: next >> UInt32(24 - 8 * index)) }
+            let reference = UInt16(bitPattern: entry.reference)
+            bytes[20] = UInt8(reference >> 8); bytes[21] = UInt8(reference & 0xFF)
+            bytes[22] = 0; bytes[23] = entry.file.attributes.contains(.readOnly) ? 0x80 : 0
+            bytes[25] = 28
+            let handle = heap.loadedHandle(bytes: bytes)
+            guard handle != 0 else { return 0 }
+            mapHandles[entry.reference] = handle
+            next = handle
+        }
+        return next
+    }
+
     /// The resource a guest handle holds, if it holds one.
     private func resource(of handle: UInt32) -> (key: GuestResourceKey, file: ResourceFile)? {
         guard let entry = resourceHandles.first(where: { $0.value == handle }),
@@ -901,6 +936,7 @@ struct ToolboxRuntime {
                 if reference != 0 {
                     try resourceChain.close(reference)
                     resourceHandles = resourceHandles.filter { $0.key.reference != reference }
+                    if let map = mapHandles.removeValue(forKey: reference) { heap.disposeHandle(map) }
                 }
             case "AddResource":
                 guard let label = pascal(a[3]) else { return fault(a[3], false) }

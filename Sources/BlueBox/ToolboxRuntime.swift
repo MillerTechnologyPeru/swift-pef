@@ -159,7 +159,7 @@ struct ToolboxRuntime {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             } catch { return false }
         case "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "PBReadSync", "PBRead",
-             "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBHGetVolParmsSync", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
+             "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBHGetVolParmsSync", "PBDTGetPath", "PBDTGetAPPLSync", "PBDTGetIconSync", "PBDTGetIconInfoSync", "PBDTGetCommentSync", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
              "PBDeleteSync", "PBHDeleteSync", "FSpCreate", "FSpDirCreate", "FSpDelete", "FSpRename", "FSpCatMove",
              "FSpSetFLock", "FSpRstFLock":
             guard let readGuest, let writeGuest else { return false }
@@ -1280,6 +1280,24 @@ extension ToolboxRuntime {
                 try Coding.write(param.namePointer, bytes: found.lengthPrefixed, using: write)
             }
             frame.returnGPR = UInt32(bitPattern: outcome.result.code)
+        case "PBDTGetPath", "PBDTGetAPPLSync", "PBDTGetIconSync", "PBDTGetIconInfoSync", "PBDTGetCommentSync":
+            // A DTPBRec: ioResult (16), ioVRefNum (22) and ioDTRefNum (24). Graphite gives each volume a
+            // reference number and an empty desktop database, so the lookups find nothing.
+            let block = try Coding.read(a[0], count: 26, using: read)
+            func short(_ offset: Int) -> Int16 { Int16(bitPattern: UInt16(block[offset]) << 8 | UInt16(block[offset + 1])) }
+            var result = MacError.success
+            if name == "PBDTGetPath" {
+                let outcome = fileManager.desktop.path(volume: short(22))
+                result = outcome.result
+                if let number = outcome.referenceNumber {
+                    try Coding.write(a[0] + 24, bytes: [UInt8(UInt16(bitPattern: number) >> 8), UInt8(truncatingIfNeeded: number)], using: write)
+                }
+            } else {
+                result = fileManager.desktop.lookup(referenceNumber: short(24))
+            }
+            let code = Int16(truncatingIfNeeded: result.code)
+            try Coding.write(a[0] + 16, bytes: [UInt8(UInt16(bitPattern: code) >> 8), UInt8(truncatingIfNeeded: code)], using: write)
+            frame.returnGPR = UInt32(bitPattern: result.code)
         case "PBHGetVolParmsSync":
             // ioVRefNum (22), ioBuffer (32) and ioReqCount (36); Graphite says what goes into the buffer and
             // ioActCount (40), and for a volume that isn't there leaves both alone.

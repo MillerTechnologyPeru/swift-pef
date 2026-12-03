@@ -1454,19 +1454,26 @@ extension ToolboxRuntime {
         frame.returnGPR = 0
         switch name {
         case "GetNextEvent", "EventAvail", "WaitNextEvent", "OSEventAvail":
-            // No host feeds mouse or keys yet, so only the launch event, update events and null events
+            // No host feeds mouse or keys yet, so only the launch event, activate, update and null events
             // come, and WaitNextEvent's mouse region reports nothing.
             let mask = UInt16(truncatingIfNeeded: a[0])
             // OSEventAvail sees only the Operating System's queue: none of the events there are here.
             let isQueueOnly = name == "OSEventAvail"
             let launch = !isQueueOnly && launchEventAvailable && mask & 0x0400 != 0
-            // updateEvt, whose message is the window.
-            let update = !isQueueOnly && !launch && mask & 0x0040 != 0 ? windows?.windowNeedingUpdate : nil
+            // activateEvt and updateEvt, whose message is the window. Activation is told before drawing.
+            let activation = !isQueueOnly && !launch && mask & 0x0100 != 0
+                ? windows?.activateEvent(removing: name != "EventAvail") : nil
+            let update = !isQueueOnly && !launch && activation == nil && mask & 0x0040 != 0
+                ? windows?.windowNeedingUpdate : nil
             let where_ = GuestPortCodec.bytes(input.mouse)
             let record: [UInt8]
             if launch {
                 record = [0, 23] + Coding.word(AppleEvent.Core.eventClass.rawValue) + Coding.word(ticks())
                     + Coding.word(AppleEvent.Core.openApplication.rawValue) + [0, 0]
+            } else if let activation {
+                // modifiers' activeFlag says which way.
+                record = [0, 8] + Coding.word(activation.window) + Coding.word(ticks()) + where_
+                    + [0, activation.isActive ? 1 : 0]
             } else if let update {
                 record = [0, 6] + Coding.word(update) + Coding.word(ticks()) + where_ + [0, 0]
             } else {
@@ -1477,9 +1484,10 @@ extension ToolboxRuntime {
                 launchEventAvailable = false
                 deliveredAppleEventRecord = record
             }
-            frame.returnGPR = launch || update != nil ? 1 : 0
+            let hasEvent = launch || activation != nil || update != nil
+            frame.returnGPR = hasEvent ? 1 : 0
             // With nothing to report, WaitNextEvent gives the time away.
-            if name == "WaitNextEvent", !launch, update == nil { idle(a[2]) }
+            if name == "WaitNextEvent", !hasEvent { idle(a[2]) }
         case "AECreateDesc":
             try Coding.write(a[3], bytes: Coding.word(DescriptorType.null.rawValue) + Coding.word(0), using: write)
             guard Int32(bitPattern: a[2]) >= 0 else { throw MacError.parameter }

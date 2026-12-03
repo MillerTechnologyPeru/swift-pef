@@ -9,7 +9,9 @@ enum GuestQuickDrawGlobals {
     static let publicPrefixLength: UInt32 = 126
     static let screenAddress: UInt32 = 0x3000_0000
     static let screenBounds = Rect(top: 0, left: 0, bottom: 480, right: 640)
-    static let screenRowBytes = 80
+    /// Millions of colors, as Mac OS 9.2.2 was captured at: each pixel is a zero byte, then red, green, blue.
+    static let screenDepth: Int16 = 32
+    static let screenRowBytes = 640 * 4
     static let screenByteCount = screenRowBytes * 480
 
     /// Public globals from randSeed through thePort; the 76 private bytes are left alone.

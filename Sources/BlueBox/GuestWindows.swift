@@ -239,10 +239,11 @@ final class GuestWindows {
         guard address != 0 else { throw .memoryFull }
         try heap.memory.write(record.bytes, at: address)
         if color {
-            // The same screen, 1 bit deep, named by a PixMap.
+            // The same screen, named by a PixMap.
             let pixMap = try GuestPortCodec.newPixMap(base: GuestQuickDrawGlobals.screenAddress,
                                                       rowBytes: UInt16(GuestQuickDrawGlobals.screenRowBytes),
-                                                      bounds: GuestQuickDrawGlobals.screenBounds, &heap)
+                                                      bounds: GuestQuickDrawGlobals.screenBounds,
+                                                      depth: GuestQuickDrawGlobals.screenDepth, &heap)
             try GuestPortCodec.initializeColor(at: address, pixMapHandle: pixMap, portRect: record.port.portRect,
                                                visibleRegion: record.port.visibleRegion,
                                                clipRegion: record.port.clipRegion, font: 1, &heap)

@@ -88,14 +88,16 @@ struct GuestAlert {
 }
 
 enum GuestFramebuffer {
-    /// Portable RGB snapshot of the configured monochrome screen.
+    /// Portable RGB snapshot of the 32-bit screen.
     static func ppm(_ pixels: UnsafeRawBufferPointer) -> [UInt8] {
-        var output = Array("P6\n640 480\n255\n".utf8)
-        output.reserveCapacity(output.count + 640 * 480 * 3)
-        for y in 0..<480 {
-            for x in 0..<640 {
-                let value: UInt8 = pixels[y * 80 + x / 8] & (0x80 >> (x & 7)) == 0 ? 255 : 0
-                output += [value, value, value]
+        let width = Int(GuestQuickDrawGlobals.screenBounds.width)
+        let height = Int(GuestQuickDrawGlobals.screenBounds.height)
+        var output = Array("P6\n\(width) \(height)\n255\n".utf8)
+        output.reserveCapacity(output.count + width * height * 3)
+        for y in 0 ..< height {
+            for x in 0 ..< width {
+                let pixel = y * GuestQuickDrawGlobals.screenRowBytes + x * 4
+                output += [pixels[pixel + 1], pixels[pixel + 2], pixels[pixel + 3]]
             }
         }
         return output

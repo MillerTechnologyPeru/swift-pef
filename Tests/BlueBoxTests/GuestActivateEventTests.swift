@@ -137,18 +137,30 @@ import Testing
         #expect(guest.events() == [])
     }
 
-    @Test func showHideLeavesAnUnhighlightedWindowUntilItIsSelected() throws {
+    /// The exception to what the probes showed: BBEdit's way of showing its first window activates it.
+    @Test func showHideActivatesAnUnhighlightedWindowShownAlone() throws {
         let guest = Guest()
         guest.a = guest.newWindow(left: 20)
         guest.call("SendBehind", [guest.a, 0])
         guest.call("HiliteWindow", [guest.a, 0])
         guest.call("ShowHide", [guest.a, 1])
-        #expect(try guest.events() == ["update A"] && guest.hilited() == [false])
+        #expect(try guest.hilited() == [true])
+        #expect(guest.events() == ["activate A on", "update A"])
+
+        // With another window shown, ShowHide activates nothing.
+        guest.b = guest.newWindow(left: 260)
+        guest.call("ShowHide", [guest.b, 1])
+        #expect(try guest.events() == ["update B"] && guest.hilited() == [true, false])
+    }
+
+    @Test func selectingAnUnhighlightedFrontWindowActivatesIt() throws {
+        let guest = Guest()
+        guest.a = guest.newWindow(left: 20, visible: true)
+        guest.events()
+        guest.call("HiliteWindow", [guest.a, 0])
+        #expect(try guest.events() == [] && guest.hilited() == [false])
         guest.call("SelectWindow", [guest.a])
         #expect(try guest.events() == ["activate A on"] && guest.hilited() == [true])
-        guest.call("HiliteWindow", [guest.a, 0])
-        guest.call("SelectWindow", [guest.a])
-        #expect(guest.events() == ["activate A on"])
     }
 
     @Test func eventAvailLeavesTheEvent() {

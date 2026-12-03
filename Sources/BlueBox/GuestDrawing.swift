@@ -15,10 +15,14 @@ enum GuestDrawing {
         "EraseOval": (.erase, true), "InvertOval": (.invert, true),
     ]
 
-    static let symbols = rectangleCalls.union(questions).union(shapes.keys)
+    private static let regionShapes: [String: ShapeOperation] = [
+        "FrameRgn": .frame, "PaintRgn": .paint, "EraseRgn": .erase, "InvertRgn": .invert,
+    ]
+
+    static let symbols = rectangleCalls.union(questions).union(shapes.keys).union(regionShapes.keys)
         .union(["LineTo", "Line", "DrawChar", "DrawString", "DrawText"]).union(measurements)
 
-    private static let measurements: Set<String> = ["CharWidth", "StringWidth", "TextWidth", "GetFontInfo", "MeasureText"]
+    private static let measurements: Set<String> = ["CharWidth", "StringWidth", "TextWidth", "GetFontInfo", "MeasureText", "TruncString"]
 
     /// Returns false for a drawing call with no port it can draw with.
     static func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
@@ -43,12 +47,15 @@ enum GuestDrawing {
             let text = symbol == "DrawString" ? try string(at: a[0], heap)
                 : symbol == "DrawText" ? try run(a, heap) : [UInt8(truncatingIfNeeded: a[0])]
             let h = Int16(truncatingIfNeeded: a[0]), v = Int16(truncatingIfNeeded: a[1])
+            let regionShape = regionShapes[symbol]
+            let region = regionShape == nil ? Region() : try GuestRegionManager.load(a[0], &heap)
             return try ports.draw(on: screen, heap: &heap) { port in
                 switch symbol {
                 case "LineTo": port.line(to: Point(v: v, h: h))
                 case "Line": port.line(dh: h, dv: v)
                 case "DrawChar", "DrawString", "DrawText": port.drawText(macRoman: text, fonts: fonts)
                 default:
+                    if let regionShape { port.perform(regionShape, region: region) }
                     guard let shape else { return }
                     if shape.isOval {
                         port.perform(shape.operation, oval: rect)
@@ -72,6 +79,8 @@ enum GuestDrawing {
         switch symbol {
         case "CharWidth": bytes = [UInt8(truncatingIfNeeded: a[0])]
         case "StringWidth": bytes = try string(at: a[0], heap)
+        // TruncString(width, theString, truncWhere).
+        case "TruncString": bytes = try string(at: a[1], heap)
         case "TextWidth": bytes = try run(a, heap)
         // MeasureText(count, textAddr, charLocs).
         case "MeasureText": bytes = try run([a[1], 0, a[0]], heap)
@@ -89,6 +98,10 @@ enum GuestDrawing {
             }
         }) else { return false }
         switch symbol {
+        // notTruncated for a string that fits; one that doesn't isn't served.
+        case "TruncString":
+            guard answer[0] <= Int16(truncatingIfNeeded: a[0]) else { return false }
+            frame.returnGPR = 0
         case "GetFontInfo": try heap.memory.write(words(answer), at: a[0])
         case "MeasureText": try heap.memory.write(words(answer), at: a[2])
         default: frame.returnGPR = UInt32(UInt16(bitPattern: answer[0]))

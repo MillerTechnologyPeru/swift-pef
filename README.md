@@ -135,10 +135,18 @@ The main device says it is a color device, though Gestalt still reports the orig
 color calls serve only the eight old colors.
 Menus are made, listed in the bar and answer `MenuKey`, but don't drop down. `FindWindow`,
 `DragWindow` and `TrackGoAway` answer for a released mouse. Event calls deliver the launch event,
-update events and null events, and a `WaitNextEvent` with nothing to report sleeps on PPC32.
+activate, update and null events, and a `WaitNextEvent` with nothing to report sleeps on PPC32.
 `SecondsToDate`, `FSWrite`, `FlushVol` and `GetVRefNum` are served; `OpenDeskAcc` opens nothing.
 BigClock draws its clock and date and then waits: with no input, it ends at the instruction limit or,
 on PPC32, when the window is closed. None of these calls have been compared with Mac OS 9.2.2.
+
+`ShowWindow`, `SelectWindow`, `HideWindow`, `DisposeWindow` and a new visible window leave activate events
+as Mac OS 9.2.2 did (Graphite's ReferenceTests/Retro68, `ActivateEventCapture.c`): the window going inactive
+first, both before update events. `ShowHide`, `SendBehind` and `HiliteWindow` leave none, with one deliberate
+exception: `ShowHide` showing an unhighlighted window with no other shown activates it. BBEdit shows its first
+window so and asks for the event, and is active on Mac OS 9.2.2, though a probe making the same event and
+window calls got none (`LaunchSequenceCapture.c`); why isn't known. Not done: Mac OS
+also highlighted, with no event, a window shown before the program's first event call.
 
 BBEdit Lite 6.1 starts: it reaches its event loop, handles the launch event, opens its untitled window and
 then idles. Weak imports are absent except `ObjectSupportLib` and `ThreadsLib`, which every Mac OS 9 has.
@@ -148,9 +156,8 @@ object specifiers and Apple events keep their data in Mac OS 9.2.2's layout, whi
 itself to send itself a new-document event.
 
 That window shows its frame, title, scroll bars and grow box, and little inside: a few rules and a title
-line, with `PlotIconID` accepted without drawing, so no icons. It draws dim, as an inactive window: BBEdit
-shows it unhighlighted, and activate events aren't sent. No mouse or keys reach it, so it can't be typed
-into.
+line, with `PlotIconID` accepted without drawing, so no icons. It draws as the active window, through
+the `ShowHide` exception above. No mouse or keys reach it, so it can't be typed into.
 
 Scroll bars are the only controls served. Each is a record in guest memory laid out as Mac OS 9.2.2's, in its
 window's control list, and the value and range calls change it as they did there. There is no tracking or

@@ -51,10 +51,10 @@ import Testing
 
     @Test func rendersPixelsAndExportsPortableSnapshot() throws {
         let alert = try GuestAlert(id: 128, resources: resources(), parameters: [])
-        let screen = GraphicsDevice.screen(width: 640, height: 480, depth: 1)
+        let screen = GraphicsDevice.screen(width: 640, height: 480, depth: 32)
         alert.draw(on: screen, fonts: FontRegistry(), font: 0)
-        #expect(screen.pixels.value(column: 10, row: 10) == 1)
-        #expect(screen.pixels.value(column: 11, row: 90) == 0)
+        #expect(screen.pixels.color(at: Point(v: 10, h: 10)) == .black)
+        #expect(screen.pixels.color(at: Point(v: 90, h: 11)) == .white)
         let ppm = GuestFramebuffer.ppm(UnsafeRawBufferPointer(start: screen.pixels.baseAddress,
                                                              count: GuestQuickDrawGlobals.screenByteCount))
         let header = Array("P6\n640 480\n255\n".utf8)

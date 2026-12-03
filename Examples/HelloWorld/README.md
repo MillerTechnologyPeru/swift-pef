@@ -22,4 +22,5 @@ but `--framebuffer screen.ppm` saves what it drew:
 bluebox --max-instructions 3000000 --framebuffer screen.ppm build/HelloWorld.bin
 ```
 
-BlueBox draws no window frames yet, so the program frames its own content.
+BlueBox draws the window's frame on its own screen, which `--window` shows only with `BLUEBOX_DESKTOP` set;
+the program also frames its content itself.

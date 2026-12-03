@@ -4,7 +4,8 @@ import Graphite
 /// The guest's controls: each is a record in guest memory, laid out as Mac OS 9.2.2's (Graphite's
 /// ReferenceTests/Retro68, ControlRecordCapture.c), in its window's control list, newest first. The record is
 /// what is kept, since a program may write it itself; Graphite's `Control` decides how calls change it.
-/// Only scroll bars are served, and nothing is drawn.
+/// Only scroll bars are served. They are drawn when a call changes one or asks for it, as Graphite's
+/// `PlatinumScrollBar` draws them.
 struct GuestControls {
     static let symbols: Set<String> = [
         "NewControl", "GetNewControl", "DisposeControl", "KillControls", "ShowControl", "HideControl",
@@ -23,7 +24,7 @@ struct GuestControls {
 
     /// Returns false for a control or window this didn't make, and a control that isn't a scroll bar.
     mutating func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
-                           isWindow: (UInt32) -> Bool, resources: ResourceChain) -> Bool {
+                           windows: GuestWindows, resources: ResourceChain) -> Bool {
         let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(8)) }
         let short = { (index: Int) in Int16(truncatingIfNeeded: a[index]) }
         heap.memory.clearFault()
@@ -32,7 +33,7 @@ struct GuestControls {
             case "NewControl":
                 // NewControl(window, boundsRect, title, visible, value, min, max, procID, refCon): the ninth
                 // argument is on the stack.
-                guard isWindow(a[0]), ControlKind(definitionID: short(7)) == .scrollBar else { return false }
+                guard windows.contains(a[0]), ControlKind(definitionID: short(7)) == .scrollBar else { return false }
                 let bytes = try heap.memory.read(a[1], count: 8)
                 func word(_ offset: Int) -> Int16 { Int16(bitPattern: GuestPortCodec.word(bytes, offset)) }
                 var record = GuestControlRecord()
@@ -43,10 +44,11 @@ struct GuestControls {
                 (record.value, record.minimum, record.maximum) = (short(4), short(5), short(6))
                 record.referenceConstant = try heap.memory.load32(frame.callerSP &+ 56)
                 frame.returnGPR = try add(record, variant: short(7) & 0x0F, &heap)
+                Self.draw(record, in: windows)
             case "GetNewControl":
                 // GetNewControl(controlID, owner): nil for a template that isn't there.
                 frame.returnGPR = 0
-                guard isWindow(a[1]) else { return false }
+                guard windows.contains(a[1]) else { return false }
                 guard let bytes = try? resources.get(type: "CNTL", id: short(0)).bytes, bytes.count >= 22 else { return true }
                 let procID = Int16(bitPattern: GuestPortCodec.word(bytes, 16))
                 guard ControlKind(definitionID: procID) == .scrollBar,
@@ -59,17 +61,21 @@ struct GuestControls {
                 record.referenceConstant = UInt32(bitPattern: template.reference)
                 Self.store(template, in: &record)
                 frame.returnGPR = try add(record, variant: procID & 0x0F, &heap)
+                Self.draw(record, in: windows)
             case "KillControls":
-                guard isWindow(a[0]) else { return false }
+                guard windows.contains(a[0]) else { return false }
                 try killControls(of: a[0], &heap)
             default:
                 guard let variant = variants[a[0]] else { return false }
                 var record = try self.record(a[0], heap)
+                let before = record
                 let control = Self.model(record)
                 switch symbol {
-                // Accepted, and nothing drawn.
-                case "Draw1Control": return true
+                case "Draw1Control":
+                    Self.draw(record, in: windows)
+                    return true
                 case "DisposeControl":
+                    if record.isVisible { Self.erase(record, in: windows) }
                     try dispose(a[0], &heap)
                     return true
                 case "GetControlValue": frame.returnGPR = UInt32(bitPattern: Int32(record.value))
@@ -102,6 +108,18 @@ struct GuestControls {
                     record.bounds.bottom = record.bounds.top &+ short(2)
                 }
                 try write(record, to: a[0], &heap)
+                switch symbol {
+                case "HideControl", "MoveControl", "SizeControl":
+                    // Where it was, then where it is now, if it still shows.
+                    var old = before
+                    old.isVisible = false
+                    if before.isVisible { Self.erase(old, in: windows) }
+                    Self.draw(record, in: windows)
+                case "ShowControl", "HiliteControl", "SetControlValue", "SetControlMinimum", "SetControlMaximum":
+                    Self.draw(record, in: windows)
+                default:
+                    break
+                }
             }
         } catch {
             // A refused access is the runner's fault to report.
@@ -172,6 +190,25 @@ struct GuestControls {
             guard heap.handleSize(handle) == Int32(bytes.count) else { throw .memoryFull }
         }
         try heap.memory.write(bytes, at: try heap.memory.load32(handle))
+    }
+
+    /// Draws a visible control of a window that is shown.
+    private static func draw(_ record: GuestControlRecord, in windows: GuestWindows) {
+        guard record.isVisible, let (port, origin) = windows.contentPort(of: record.owner) else { return }
+        let appearance: PlatinumScrollBar.Appearance = switch record.hilite {
+        case 254: .disabled
+        case 255: .inactive
+        default: .active
+        }
+        PlatinumScrollBar(appearance: appearance, value: Int32(record.value), minimum: Int32(record.minimum),
+                          maximum: Int32(record.maximum))
+            .draw(bounds: record.bounds.offsetBy(dh: origin.h, dv: origin.v), in: port)
+    }
+
+    /// Fills where a control was with white.
+    private static func erase(_ record: GuestControlRecord, in windows: GuestWindows) {
+        guard let (port, origin) = windows.contentPort(of: record.owner) else { return }
+        port.paint(record.bounds.offsetBy(dh: origin.h, dv: origin.v), color: .white)
     }
 
     private static func model(_ record: GuestControlRecord) -> Control {

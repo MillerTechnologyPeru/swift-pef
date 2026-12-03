@@ -126,8 +126,7 @@ through SDL2 loaded at run time: its content, as far as it is on the guest's scr
 that size and title, a Wayland one on a Wayland session. The program's other windows and its menu bar
 aren't shown. The whole guest screen is off by default: the environment variable `BLUEBOX_DESKTOP=1` shows
 it in a window instead, and `BLUEBOX_DESKTOP=fullscreen` scales it to the display. The window only shows:
-mouse and keyboard input don't reach the program, and window frames and title bars aren't drawn on the
-guest's screen.
+mouse and keyboard input don't reach the program.
 [Examples/HelloWorld](Examples/HelloWorld) is a program that runs this way on an iBook G4.
 
 For [BigClock](https://github.com/geerlingguy/BigClock-Classic), `NewCWindow` makes a color port over
@@ -148,16 +147,19 @@ resources, `AESend` to the program itself, and a stand-in window definition proc
 object specifiers and Apple events keep their data in Mac OS 9.2.2's layout, which BBEdit writes into
 itself to send itself a new-document event.
 
-Little of that window shows: its title line and a few rules. Window frames aren't drawn, and
-`Draw1Control`, `DrawGrowIcon` and `PlotIconID` are accepted without drawing, so there are no scroll bars,
-grow box or icons. No mouse or keys reach it, so it can't be typed into.
+That window shows its frame, title, scroll bars and grow box, and little inside: a few rules and a title
+line, with `PlotIconID` accepted without drawing, so no icons. It draws dim, as an inactive window: BBEdit
+shows it unhighlighted, and activate events aren't sent. No mouse or keys reach it, so it can't be typed
+into.
 
 Scroll bars are the only controls served. Each is a record in guest memory laid out as Mac OS 9.2.2's, in its
 window's control list, and the value and range calls change it as they did there. There is no tracking or
-hit testing. `GetForeColor`, `RGBForeColor` and their background pairs serve only the eight old QuickDraw
+hit testing. Document windows (procIDs 0, 4, 8 and 12), their scroll bars and grow box are drawn by
+Graphite as Mac OS 9.2.2 drew them, as far as it was captured; the title is in the system font, in a break
+of its own width. Other windows have no frame. `GetForeColor`, `RGBForeColor` and their background pairs serve only the eight old QuickDraw
 colors, `TruncString` only a string that already fits, and `CreateObjSpecifier` only inputs it isn't to
-dispose of. Apart from the data layouts and the control record, none of these calls have been compared with
-Mac OS 9.2.2.
+dispose of. Apart from the data layouts, the control record and that drawing, none of these calls have been
+compared with Mac OS 9.2.2.
 
 Programs may read the low-memory `Time` global at `0x20C` directly (Retro68's `GetDateTime` does),
 brought up to date at each Toolbox call. On PPC32 Linux that needs `vm.mmap_min_addr=0`; without it

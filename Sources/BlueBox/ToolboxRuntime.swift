@@ -162,13 +162,13 @@ struct ToolboxRuntime {
             return true
         }
         if let windows, GuestControls.symbols.contains(symbol.symbol) {
-            guard controls.dispatch(symbol.symbol, frame: &frame, heap: &heap, isWindow: windows.contains,
+            guard controls.dispatch(symbol.symbol, frame: &frame, heap: &heap, windows: windows,
                                     resources: resourceChain) else { return false }
             handledImportCount += 1
             return true
         }
         if let windows, GuestDecorations.symbols.contains(symbol.symbol) {
-            guard GuestDecorations.dispatch(symbol.symbol, frame: &frame, isWindow: windows.contains,
+            guard GuestDecorations.dispatch(symbol.symbol, frame: &frame, windows: windows, heap: &heap,
                                             resources: resourceChain) else { return false }
             handledImportCount += 1
             return true

@@ -125,6 +125,11 @@ struct ToolboxRuntime {
         heap.memory.reader = readGuest
         heap.memory.writer = writeGuest
         defer { (heap.memory.reader, heap.memory.writer) = outer }
+        if symbol.library == GuestObjectSupport.library, symbol.symbol == "CreateObjSpecifier" {
+            guard createObjectSpecifier(frame: &frame, read: readGuest, write: writeGuest) else { return false }
+            handledImportCount += 1
+            return true
+        }
         if symbol.library == GuestObjectSupport.library {
             guard objectSupport.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
             handledImportCount += 1
@@ -154,6 +159,12 @@ struct ToolboxRuntime {
         if let windows, GuestControls.symbols.contains(symbol.symbol) {
             guard controls.dispatch(symbol.symbol, frame: &frame, heap: &heap, isWindow: windows.contains,
                                     resources: resourceChain) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        if let windows, GuestDecorations.symbols.contains(symbol.symbol) {
+            guard GuestDecorations.dispatch(symbol.symbol, frame: &frame, isWindow: windows.contains,
+                                            resources: resourceChain) else { return false }
             handledImportCount += 1
             return true
         }
@@ -1404,6 +1415,33 @@ extension ToolboxRuntime {
             procInfo: GuestRoutineDescriptor.appleEventHandlerProcInfo)
     }
 
+    /// CreateObjSpecifier(desiredClass, theContainer, keyForm, keyData, disposeInputs, objSpecifier). Disposing
+    /// of the inputs isn't served: Mac OS 9.2.2 was only seen to dispose of the key data.
+    private mutating func createObjectSpecifier(frame: inout MORAInvocationFrame,
+                                                read: ((UInt32, Int) -> [UInt8]?)?,
+                                                write: ((UInt32, [UInt8]) -> Bool)?) -> Bool {
+        let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(6)) }
+        guard let read, let write, a[4] & 0xFF == 0 else { return false }
+        heap.memory.clearFault()
+        do {
+            let specifier = Descriptor.objectSpecifier(
+                desiredClass: FourCharCode(a[0]),
+                container: try appleEventDescriptors.load(at: a[1], heap: &heap, read: read),
+                keyForm: FourCharCode(a[2]),
+                keyData: try appleEventDescriptors.load(at: a[3], heap: &heap, read: read))
+            try appleEventDescriptors.store(specifier, at: a[5], heap: &heap, write: write)
+            frame.returnGPR = 0
+        } catch let fault as ToolboxMemoryFault {
+            guestMemoryFault = fault
+            return false
+        } catch let error as MacError {
+            frame.returnGPR = UInt32(bitPattern: error.code)
+        } catch {
+            return false
+        }
+        return true
+    }
+
     private mutating func dispatchAppleEvent(_ name: String, frame: inout MORAInvocationFrame,
         read: (UInt32, Int) -> [UInt8]?, write: (UInt32, [UInt8]) -> Bool) throws {
         typealias Coding = GuestAppleEventDescriptors
@@ -1472,6 +1510,8 @@ extension ToolboxRuntime {
             try appleEventDescriptors.store(value, at: a[3], heap: &heap, write: write)
         case "AECountItems":
             let value = try appleEventDescriptors.load(at: a[0], heap: &heap, read: read)
+            // An object specifier isn't counted, though its data is a record's items.
+            guard value.type != DescriptorType.objectSpecifier else { throw MacError.notDescriptor }
             // An Apple event is a record too; its parameters are what is counted.
             guard value.isList || value.isRecord || value.isAppleEvent else { throw MacError.wrongDataType }
             try Coding.write(a[1], bytes: Coding.word(UInt32(value.count)), using: write)

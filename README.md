@@ -25,12 +25,12 @@ The initial InterfaceLib dispatcher bridges `TickCount`, `GetDblTime`, `GetCaret
 `InitCursor`, `HideCursor`, and `ShowCursor` to Graphite and handles `FlushEvents` against
 per-run queue state. Host input delivery and cursor presentation remain pending.
 `InitGraf` initializes packed guest QuickDraw globals, including the `qd` data import, and
-Graphite shares a guest-backed 640×480 monochrome screen. Guest destinations are checked
+Graphite shares a guest-backed 640×480 screen of 32-bit pixels. Guest destinations are checked
 before host writes; invalid or read-only pointers produce memory-fault diagnostics.
 `InitFonts` prepares a per-run Graphite font registry with its built-in bitmap fallback.
 `GetSysFont`, `GetAppFont`, `GetDefFontSize`, and `GetFontName` expose the configured defaults
 and write checked MacRoman Pascal strings. Resource fonts and host font discovery remain pending.
-`InitWindows` creates a headless monochrome Window Manager port over the shared screen,
+`InitWindows` creates a headless classic Window Manager port over the shared screen,
 with packed guest GrafPort and region handles. `GetWMgrPort` returns its guest address and
 `FrontWindow` reports the initial empty window list. Window creation and presentation remain pending.
 `InitMenus` creates headless menu state and draws an empty 20-pixel Roman-script menu bar
@@ -120,14 +120,16 @@ or fault containment; an explicit instruction limit is rejected on PPC32.
 
 `SetRect`, `OffsetRect`, `InsetRect`, the rectangle and oval frame, paint, erase and invert calls,
 `LineTo`, `Line`, `DrawChar`, `DrawString`, `CharWidth` and `StringWidth` draw through Graphite with
-the current port into a 1-bit bitmap, the 640x480 screen or one in guest memory.
+the current port, into the 32-bit 640x480 screen or a 1-bit or 32-bit bitmap in guest memory.
 `ExitToShell` ends the run. On PPC32 Linux, `--window` shows the screen while the program runs,
 through SDL2 loaded at run time, and `--fullscreen` scales it to the display. The window only shows:
 mouse and keyboard input don't reach the program, and window frames and title bars aren't drawn.
 [Examples/HelloWorld](Examples/HelloWorld) is a program that runs this way on an iBook G4.
 
 For [BigClock](https://github.com/geerlingguy/BigClock-Classic), `NewCWindow` makes a color port over
-the 1-bit screen, and `NewGWorld`, `SetGWorld`, `GetGWorldPixMap` and `CopyBits` work 1 bit deep.
+the screen, and `NewGWorld`, `SetGWorld`, `GetGWorldPixMap` and `CopyBits` work 1 bit deep or 32.
+The main device says it is a color device, though Gestalt still reports the original QuickDraw and the
+color calls serve only the eight old colors.
 Menus are made, listed in the bar and answer `MenuKey`, but don't drop down. `FindWindow`,
 `DragWindow` and `TrackGoAway` answer for a released mouse. Event calls deliver the launch event,
 update events and null events, and a `WaitNextEvent` with nothing to report sleeps on PPC32.

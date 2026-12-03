@@ -9,6 +9,8 @@ enum GuestGestalt {
         table.replace("ram ", with: .value(Int32(GuestHeap.byteCount)))
         table.replace("lram", with: .value(Int32(GuestHeap.byteCount)))
         table.replace("qd  ", with: .value(0)) // Original monochrome QuickDraw, not Color QuickDraw.
+        // The Script Manager's version, as GetScriptManagerVariable(smVersion) answers.
+        table.replace("scri", with: .value(Int32(truncatingIfNeeded: ScriptManager.managerVariable(.version))))
         // Optional managers, CPU model/features, and unimplemented selectors remain undefined.
         return table
     }

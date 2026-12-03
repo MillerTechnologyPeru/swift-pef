@@ -138,10 +138,11 @@ on PPC32, when the window is closed. None of these calls have been compared with
 BBEdit Lite 6.1 starts: it reaches its event loop and handles the launch event. Weak imports are absent
 except `ObjectSupportLib` and `ThreadsLib`, which every Mac OS 9 has. For it BlueBox also serves the desk
 scrap, the volume queue, the main graphics device, menus from resources, `AESend` to the program itself, and
-a stand-in window definition procedure. It does not show a document yet: to make its untitled window BBEdit
-writes into an Apple event's data handle in Mac OS's own layout, which BlueBox's descriptors don't have, so
-the event fails and BBEdit asks for an error dialog (`GetNewDialog`), where the run stops. None of these
-calls have been compared with Mac OS 9.2.2.
+a stand-in window definition procedure. Lists, records and Apple events keep their data in Mac OS 9.2.2's
+layout, which BBEdit writes into itself to send itself a new-document event; handling it, BBEdit makes its
+untitled window from a `WIND` resource. It does not show the document yet: the run stops at `GetNewControl`,
+the first call it makes of the Control Manager. Apart from the data layout, none of these calls have been
+compared with Mac OS 9.2.2.
 
 Programs may read the low-memory `Time` global at `0x20C` directly (Retro68's `GetDateTime` does),
 brought up to date at each Toolbox call. On PPC32 Linux that needs `vm.mmap_min_addr=0`; without it

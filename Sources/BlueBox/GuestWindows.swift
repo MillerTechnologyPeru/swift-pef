@@ -17,9 +17,12 @@ final class GuestWindows {
         let isColor: Bool
         /// The activation the record's hilited was last set from; HiliteWindow may change the field since.
         var wasActive = false
+        /// The frame to draw around it; nil for a window definition whose look hasn't been captured.
+        let frame: PlatinumDocumentFrame?
 
-        init(window: Window, variant: Int16, ownsRecord: Bool, isColor: Bool) {
+        init(window: Window, variant: Int16, ownsRecord: Bool, isColor: Bool, frame: PlatinumDocumentFrame?) {
             (self.window, self.variant, self.ownsRecord, self.isColor) = (window, variant, ownsRecord, isColor)
+            self.frame = frame
         }
     }
 
@@ -27,6 +30,10 @@ final class GuestWindows {
     func contains(_ address: UInt32) -> Bool { entries[address] != nil }
 
     private let manager: WindowManager
+    /// The screen's pixels, if the machine has any.
+    let screen: PixelBuffer?
+    /// What each window's frame last looked like on the screen.
+    var drawn: [UInt32: DrawnFrame] = [:]
     private var entries: [UInt32: Entry] = [:]
     /// The stand-in window definition: a locked handle, and the address of its block.
     private var definition: (handle: UInt32, code: UInt32)?
@@ -48,6 +55,7 @@ final class GuestWindows {
 
     init(quickDraw: QuickDraw) {
         manager = WindowManager(quickDraw: quickDraw)
+        screen = quickDraw.mainDevice?.pixels
     }
 
     static let symbols: Set<String> = [
@@ -165,6 +173,7 @@ final class GuestWindows {
                 }
             }
             try synchronize(&heap, fonts: fonts)
+            try drawFrames(&heap, fonts: fonts)
         } catch {
             // A refused access is the runner's fault to report.
             heap.keepMemoryFault()
@@ -174,6 +183,107 @@ final class GuestWindows {
 
     private func address(of window: Window) -> UInt32? {
         entries.first { $0.value.window === window }?.key
+    }
+
+    /// The shown windows this made, back to front, each with its frame and whether its record says it is
+    /// highlighted.
+    private func shownWindows(_ heap: GuestHeap) throws(MacError)
+        -> [(address: UInt32, window: Window, frame: PlatinumDocumentFrame?, isHighlighted: Bool)] {
+        var shown: [(address: UInt32, window: Window, frame: PlatinumDocumentFrame?, isHighlighted: Bool)] = []
+        for window in manager.windows.reversed() {
+            guard window.isVisible, let address = address(of: window), let entry = entries[address] else { continue }
+            shown.append((address, window, entry.frame, try record(at: address, heap).isHighlighted))
+        }
+        return shown
+    }
+
+    /// A port on the screen, in global coordinates, that draws where a region of a window isn't covered
+    /// by the windows in front of it.
+    private func screenPort(_ region: Region, of window: Window) -> Port? {
+        guard let screen else { return nil }
+        var visible = region
+        for other in manager.windows {
+            if other === window { break }
+            if other.isVisible { visible = visible.subtracting(other.structureRegion) }
+        }
+        let port = Port(pixels: screen)
+        port.visibleRegion = visible.intersection(Region(rect: screen.bounds))
+        return port
+    }
+
+    /// A port to draw a window's content in, as its controls are, and where the content's top left is;
+    /// nil for a window that isn't shown.
+    func contentPort(of address: UInt32) -> (port: Port, origin: Point)? {
+        guard let window = entries[address]?.window, window.isVisible,
+              let port = screenPort(window.contentRegion, of: window) else { return nil }
+        return (port, window.uncollapsedContentBounds.topLeft)
+    }
+
+    /// DrawGrowIcon: the grow box of a document window. Returns false for a window this didn't make.
+    func drawGrowIcon(_ address: UInt32, _ heap: GuestHeap) throws(MacError) -> Bool {
+        guard let entry = entries[address] else { return false }
+        let window = entry.window
+        // The box reaches a pixel past the content, into the frame.
+        guard entry.frame != nil, window.isVisible,
+              let port = screenPort(window.structureRegion, of: window) else { return true }
+        PlatinumDocumentFrame.drawGrowBox(contentBounds: window.uncollapsedContentBounds,
+                                          isActive: try record(at: address, heap).isHighlighted, in: port)
+        return true
+    }
+
+    /// What a window's frame on the screen was drawn from.
+    struct DrawnFrame: Equatable {
+        var structure: Rect
+        var isHighlighted: Bool
+        var title: [UInt8]
+        /// Its place from the back.
+        var order: Int
+    }
+
+    /// Brings the screen up to date with the windows: where one has gone, white; a newly shown, moved or
+    /// resized window's content white, for the program to draw in; and every frame that changed.
+    private func drawFrames(_ heap: inout GuestHeap, fonts: FontRegistry) throws(MacError) {
+        guard let screen else { return }
+        let shown = try shownWindows(heap)
+        var now: [UInt32: DrawnFrame] = [:]
+        for (order, item) in shown.enumerated() {
+            now[item.address] = DrawnFrame(structure: item.window.structureRegion.bounds,
+                                           isHighlighted: item.isHighlighted,
+                                           title: item.window.title.bytes, order: order)
+        }
+        guard now != drawn else { return }
+        let desktop = Port(pixels: screen)
+        for (address, old) in drawn where now[address]?.structure != old.structure {
+            var uncovered = Region(rect: old.structure)
+            for item in shown { uncovered = uncovered.subtracting(item.window.structureRegion) }
+            for rect in uncovered.rectangles { desktop.paint(rect, color: .white) }
+        }
+        for item in shown {
+            if drawn[item.address]?.structure != now[item.address]?.structure,
+               let port = screenPort(item.window.contentRegion, of: item.window) {
+                port.paint(item.window.uncollapsedContentBounds, color: .white)
+            }
+            if var frame = item.frame, let port = screenPort(item.window.structureRegion, of: item.window) {
+                frame.isActive = item.isHighlighted
+                draw(frame, structure: item.window.structureRegion.bounds, title: item.window.title.bytes,
+                     in: port, fonts: fonts)
+            }
+        }
+        drawn = now
+    }
+
+    private func draw(_ frame: PlatinumDocumentFrame, structure: Rect, title: [UInt8], in port: Port,
+                      fonts: FontRegistry) {
+        var frame = frame
+        let width = port.textWidth(macRoman: title, fonts: fonts)
+        // "untitled" had a break of 56 pixels in Charcoal, about six to either side of it.
+        frame.titleGap = title.isEmpty ? 0 : Int16(clamping: width + 12)
+        frame.draw(structure: structure, in: port)
+        let area = frame.titleArea(of: structure)
+        guard !area.isEmpty else { return }
+        port.foreColor = frame.isActive ? .black : RGBColor(red8: 0x77, green8: 0x77, blue8: 0x77)
+        port.move(to: Point(v: structure.top &+ 15, h: area.left &+ 6))
+        fonts.drawText(macRoman: title, in: port)
     }
 
     /// What NewWindow is passed, or a 'WIND' resource holds.
@@ -248,8 +358,12 @@ final class GuestWindows {
                                                visibleRegion: record.port.visibleRegion,
                                                clipRegion: record.port.clipRegion, font: 1, &heap)
         }
+        // The document windows, procIDs 0, 4, 8 and 12, share the captured frame.
+        let isDocument = !isFloating && [0, 4, 8, 12].contains(template.procID)
+        let frame = isDocument
+            ? PlatinumDocumentFrame(hasCloseBox: record.hasGoAway, hasZoomBox: definition.zooms) : nil
         entries[address] = Entry(window: window, variant: variant, ownsRecord: storage == 0,
-                                 isColor: color)
+                                 isColor: color, frame: frame)
 
         if behind != 0xFFFF_FFFF {
             let other = behind == 0 ? manager.windows.last : entries[behind]?.window

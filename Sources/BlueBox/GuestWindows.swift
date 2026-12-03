@@ -51,7 +51,8 @@ final class GuestWindows {
         "NewWindow", "DisposeWindow", "CloseWindow", "FrontWindow", "ShowWindow", "HideWindow", "ShowHide",
         "SelectWindow", "SendBehind", "HiliteWindow", "MoveWindow", "SizeWindow", "SetWTitle", "GetWTitle",
         "SetWRefCon", "GetWRefCon", "GetWVariant", "BeginUpdate", "EndUpdate", "InvalRect", "ValidRect",
-        "NewCWindow", "FindWindow", "DragWindow", "TrackGoAway",
+        "InvalRgn", "ValidRgn", "NewCWindow", "FindWindow", "DragWindow", "TrackGoAway", "LMGetWindowList",
+        "GetNewWindow", "GetNewCWindow",
     ]
 
     /// The frontmost window with something to redraw, for an update event.
@@ -64,7 +65,8 @@ final class GuestWindows {
     /// `input` is the mouse that DragWindow and TrackGoAway follow. No host feeds it while a call runs, so
     /// they answer for a button already released, and refuse one held down.
     func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
-                  ports: inout GuestPorts, fonts: FontRegistry, input: InputState) -> Bool {
+                  ports: inout GuestPorts, fonts: FontRegistry, input: InputState,
+                  resources: ResourceChain? = nil) -> Bool {
         guard Self.symbols.contains(symbol) else { return false }
         let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(8)) }
         heap.memory.clearFault()
@@ -73,16 +75,26 @@ final class GuestWindows {
             case "FrontWindow":
                 frame.returnGPR = manager.frontWindow.flatMap { address(of: $0) } ?? 0
                 return true
+            case "LMGetWindowList":
+                // The head of the window list, front to back, invisible windows included.
+                frame.returnGPR = manager.windows.first.flatMap { address(of: $0) } ?? 0
+                return true
             case "NewWindow", "NewCWindow":
-                let procID = Int16(truncatingIfNeeded: a[4])
-                // The floating window definition, WDEF 124, isn't one Graphite has: its windows are laid out
-                // as noGrowDocProc's, keeping their own variant.
-                let isFloating = procID >> 4 == 124
-                guard let definition = ClassicWindowDefinition(procID: isFloating ? 4 : procID) else {
-                    return false
-                }
-                frame.returnGPR = try newWindow(a, definition, variant: isFloating ? procID & 0x0F : definition.variant,
-                                                color: symbol == "NewCWindow", &heap)
+                // NewWindow(wStorage, boundsRect, title, visible, procID, behind, goAwayFlag, refCon).
+                let template = Template(bounds: try Self.rect(at: a[1], heap), title: try Self.string(at: a[2], heap),
+                                        procID: Int16(truncatingIfNeeded: a[4]), isVisible: a[3] & 0xFF != 0,
+                                        hasGoAway: a[6] & 0xFF != 0, referenceConstant: a[7])
+                guard let window = try newWindow(template, storage: a[0], behind: a[5],
+                                                 color: symbol == "NewCWindow", &heap) else { return false }
+                frame.returnGPR = window
+            case "GetNewWindow", "GetNewCWindow":
+                // GetNewWindow(windowID, wStorage, behind): nil for a template that isn't there.
+                frame.returnGPR = 0
+                guard let bytes = try? resources?.get(type: "WIND", id: Int16(truncatingIfNeeded: a[0])).bytes,
+                      let template = Template(resource: bytes) else { return true }
+                guard let window = try newWindow(template, storage: a[1], behind: a[2],
+                                                 color: symbol == "GetNewCWindow", &heap) else { return false }
+                frame.returnGPR = window
             case "FindWindow":
                 // FindWindow(thePoint, window): the point is passed by value, v in the high half.
                 let hit = manager.findWindow(at: Self.point(a[0]))
@@ -97,6 +109,12 @@ final class GuestWindows {
                 let origin = window.uncollapsedContentBounds.topLeft
                 let rect = local.offsetBy(dh: origin.h, dv: origin.v)
                 if symbol == "InvalRect" { window.invalidate(rect) } else { window.validate(rect) }
+            case "InvalRgn", "ValidRgn":
+                guard let window = entries[ports.current]?.window else { return false }
+                let local = try GuestRegionManager.load(a[0], &heap)
+                let origin = window.uncollapsedContentBounds.topLeft
+                let region = local.offsetBy(dh: origin.h, dv: origin.v)
+                if symbol == "InvalRgn" { window.invalidate(region) } else { window.validate(region) }
             default:
                 guard let entry = entries[a[0]] else { return false }
                 let window = entry.window
@@ -155,12 +173,43 @@ final class GuestWindows {
         entries.first { $0.value.window === window }?.key
     }
 
-    /// NewWindow(wStorage, boundsRect, title, visible, procID, behind, goAwayFlag, refCon).
-    private func newWindow(_ a: [UInt32], _ definition: ClassicWindowDefinition, variant: Int16, color: Bool,
-                           _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
-        let bounds = try Self.rect(at: a[1], heap)
-        let title = try Self.string(at: a[2], heap)
-        let goAway = a[6] & 0xFF != 0
+    /// What NewWindow is passed, or a 'WIND' resource holds.
+    private struct Template {
+        var bounds: Rect
+        var title: PascalString
+        var procID: Int16
+        var isVisible: Bool
+        var hasGoAway: Bool
+        var referenceConstant: UInt32
+
+        init(bounds: Rect, title: PascalString, procID: Int16, isVisible: Bool, hasGoAway: Bool,
+             referenceConstant: UInt32) {
+            (self.bounds, self.title, self.procID) = (bounds, title, procID)
+            (self.isVisible, self.hasGoAway, self.referenceConstant) = (isVisible, hasGoAway, referenceConstant)
+        }
+
+        /// The bounds, procID, visible and goAway words, refCon and title. A positioning word may follow
+        /// the title, and is not followed: the window is where its bounds say.
+        init?(resource bytes: [UInt8]) {
+            guard bytes.count >= 19, bytes.count >= 19 + Int(bytes[18]) else { return nil }
+            func word(_ offset: Int) -> Int16 { Int16(bitPattern: UInt16(bytes[offset]) << 8 | UInt16(bytes[offset + 1])) }
+            self.init(bounds: Rect(top: word(0), left: word(2), bottom: word(4), right: word(6)),
+                      title: PascalString(bytes: Array(bytes[19 ..< 19 + Int(bytes[18])])),
+                      procID: word(8), isVisible: bytes[10] != 0, hasGoAway: bytes[12] != 0,
+                      referenceConstant: GuestPortCodec.long(bytes, 14))
+        }
+    }
+
+    /// Nil for a window definition Graphite doesn't have. `behind` is -1 for in front of all windows,
+    /// and nil for behind them all.
+    private func newWindow(_ template: Template, storage: UInt32, behind: UInt32, color: Bool,
+                           _ heap: inout GuestHeap) throws(MacError) -> UInt32? {
+        // The floating window definition, WDEF 124, isn't one Graphite has: its windows are laid out
+        // as noGrowDocProc's, keeping their own variant.
+        let isFloating = template.procID >> 4 == 124
+        guard let definition = ClassicWindowDefinition(procID: isFloating ? 4 : template.procID) else { return nil }
+        let variant = isFloating ? template.procID & 0x0F : definition.variant
+        let (bounds, title, goAway) = (template.bounds, template.title, template.hasGoAway)
         let kind = definition.kind(goAway: goAway)
         let window = try manager.newWindow(windowClass: kind.windowClass, attributes: kind.attributes,
                                            bounds: bounds, title: title, definition: definition)
@@ -182,8 +231,8 @@ final class GuestWindows {
         record.definitionProc = try definitionHandle(&heap)
         record.hasGoAway = definition.recordsGoAway(goAway)
         record.zooms = definition.zooms
-        record.referenceConstant = a[7]
-        let address = a[0] != 0 ? a[0] : heap.newPointer(size: Int32(GuestWindowRecord.byteCount), clear: true)
+        record.referenceConstant = template.referenceConstant
+        let address = storage != 0 ? storage : heap.newPointer(size: Int32(GuestWindowRecord.byteCount), clear: true)
         guard address != 0 else { throw .memoryFull }
         try heap.memory.write(record.bytes, at: address)
         if color {
@@ -195,16 +244,14 @@ final class GuestWindows {
                                                visibleRegion: record.port.visibleRegion,
                                                clipRegion: record.port.clipRegion, font: 1, &heap)
         }
-        entries[address] = Entry(window: window, variant: variant, ownsRecord: a[0] == 0,
+        entries[address] = Entry(window: window, variant: variant, ownsRecord: storage == 0,
                                  isColor: color)
 
-        // behind: -1 is in front of all, nil behind them all.
-        let behind = a[5]
         if behind != 0xFFFF_FFFF {
             let other = behind == 0 ? manager.windows.last : entries[behind]?.window
             if let other, other !== window { window.sendBehind(other) }
         }
-        if a[3] & 0xFF != 0 {
+        if template.isVisible {
             window.showHide(true)
             if manager.frontWindow === window { window.activate(true) }
         }

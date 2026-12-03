@@ -110,8 +110,10 @@ import Testing
         var slept: [UInt32] = []
         guest.runtime.idle = { slept.append($0) }
         let window = guest.newColorWindow()
-        // The launch event comes first.
+        // The launch event comes first, then the new window's activate event.
         guest.call("WaitNextEvent", [0xFFFF, guest.event, 10, 0])
+        guest.call("WaitNextEvent", [0xFFFF, guest.event, 10, 0])
+        #expect(guest.words(guest.event, 1) == [8])
         guest.call("WaitNextEvent", [0xFFFF, guest.event, 10, 0])
         #expect(guest.words(guest.event, 1) == [6])
         #expect(guest.long(guest.event + 2) == window)

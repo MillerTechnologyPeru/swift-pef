@@ -10,12 +10,21 @@ final class HeadlessMenuManager {
 
     static let symbols: Set<String> = [
         "NewMenu", "AppendMenu", "AppendResMenu", "InsertMenu", "GetMenuHandle", "GetMenuItemText",
-        "HiliteMenu", "MenuKey", "MenuSelect",
+        "HiliteMenu", "MenuKey", "MenuSelect", "GetMenu", "InsertMenuItem", "DeleteMenuItem", "DeleteMenu",
+        "DisposeMenu", "SetMenuItemText", "EnableMenuItem", "DisableMenuItem", "IsMenuItemEnabled", "SetItemCmd",
+        "GetItemCmd", "SetItemMark", "SetItemStyle", "GetItemStyle", "SetItemIcon", "GetItemIcon",
+        "SetMenuItemHierarchicalID", "SetMenuItemTextEncoding", "SetMCEntries", "CalcMenuSize", "InvalMenuBar",
+        "CountMItems", "CountMenuItems", "HMGetHelpMenuHandle",
+        "EnableItem", "DisableItem",
     ]
 
     private let port: Port
     private let bar = MenuBar()
     private var menus: [UInt32: Menu] = [:]
+    /// The handles GetMenu gave, by resource ID, so that asking again gives the same one.
+    private var resourceMenus: [Int16: UInt32] = [:]
+    /// The Help menu's handle, made when a program first asks for it.
+    private var helpMenu: UInt32?
     var menuIDs: [Int16] { bar.menus.map(\.menuID) }
 
     init(screen: GraphicsDevice) {
@@ -59,13 +68,17 @@ final class HeadlessMenuManager {
             case "NewMenu":
                 // NewMenu(menuID, menuTitle).
                 let title = try Self.string(at: a[1], heap)
-                let handle = heap.newHandle(size: Int32(15 + title.count), clear: true)
-                guard handle != 0 else { throw .memoryFull }
-                var record = GuestPortCodec.bytes(UInt16(bitPattern: short)) + [UInt8](repeating: 0, count: 8)
-                record += [0xFF, 0xFF, 0xFF, 0xFF, UInt8(title.count)] + title
-                try heap.memory.write(record, at: try heap.memory.load32(handle))
-                menus[handle] = Menu(menuID: short, title: PascalString(bytes: title))
-                frame.returnGPR = handle
+                frame.returnGPR = try handle(for: Menu(menuID: short, title: PascalString(bytes: title)), &heap)
+            case "GetMenu":
+                // GetMenu(resourceID): nil for a resource that isn't there or isn't a menu.
+                frame.returnGPR = 0
+                if let handle = resourceMenus[short], menus[handle] != nil {
+                    frame.returnGPR = handle
+                } else if let bytes = try? resources.get(type: "MENU", id: short).bytes, let menu = try? Menu(bytes: bytes) {
+                    let handle = try handle(for: menu, &heap)
+                    resourceMenus[short] = handle
+                    frame.returnGPR = handle
+                }
             case "AppendMenu":
                 guard let menu = menus[a[0]] else { return false }
                 menu.append(classic: MacRoman.decode(try Self.string(at: a[1], heap)))
@@ -81,6 +94,63 @@ final class HeadlessMenuManager {
                         menu.append(MenuItem(classic: name.string[...]))
                     }
                 }
+            case "InsertMenuItem":
+                // InsertMenuItem(menu, itemString, afterItem): the string reads as AppendMenu's does.
+                guard let menu = menus[a[0]] else { return false }
+                let parsed = Menu(menuID: 0, title: PascalString())
+                parsed.append(classic: MacRoman.decode(try Self.string(at: a[1], heap)))
+                let after = max(0, Int(Int16(truncatingIfNeeded: a[2])))
+                for (offset, item) in parsed.items.enumerated() { menu.insert(item, at: min(after, menu.count - offset) + offset) }
+            case "DeleteMenuItem", "SetMenuItemText", "SetItemCmd", "GetItemCmd", "SetItemMark", "SetItemStyle",
+                 "GetItemStyle", "SetItemIcon", "GetItemIcon", "IsMenuItemEnabled", "SetMenuItemHierarchicalID",
+                 "SetMenuItemTextEncoding":
+                // (menu, item, ...), items numbered from 1. A number no item has changes nothing.
+                guard let menu = menus[a[0]] else { return false }
+                let index = Int(Int16(truncatingIfNeeded: a[1])) - 1
+                frame.returnGPR = 0
+                guard menu.items.indices.contains(index) else { break }
+                switch symbol {
+                case "DeleteMenuItem": menu.remove(at: index)
+                case "SetMenuItemText": menu[index].text = PascalString(bytes: try Self.string(at: a[2], heap))
+                case "SetItemCmd": menu[index].key = UInt8(truncatingIfNeeded: a[2])
+                case "GetItemCmd": try heap.memory.write(GuestPortCodec.bytes(UInt16(menu[index].key)), at: a[2])
+                case "SetItemMark": menu[index].mark = MenuMark(rawValue: UInt16(a[2] & 0xFF))
+                case "SetItemStyle": menu[index].style = MenuItemStyle(rawValue: UInt8(truncatingIfNeeded: a[2]))
+                case "GetItemStyle": try heap.memory.write([menu[index].style.rawValue], at: a[2])
+                case "SetItemIcon": menu[index].icon = UInt8(truncatingIfNeeded: a[2])
+                case "GetItemIcon": try heap.memory.write(GuestPortCodec.bytes(UInt16(menu[index].icon)), at: a[2])
+                case "IsMenuItemEnabled": frame.returnGPR = menu.isEnabled(at: index) ? 1 : 0
+                case "SetMenuItemHierarchicalID": menu[index].submenuID = Int16(truncatingIfNeeded: a[2])
+                default: break // Every item's text is drawn as MacRoman.
+                }
+            case "EnableMenuItem", "DisableMenuItem", "EnableItem", "DisableItem":
+                // Item 0 is the whole menu.
+                guard let menu = menus[a[0]] else { return false }
+                let index = Int(Int16(truncatingIfNeeded: a[1])) - 1
+                if index < 0 {
+                    menu.isEnabled = symbol.hasPrefix("Enable")
+                } else if menu.items.indices.contains(index) {
+                    menu.setEnabled(symbol.hasPrefix("Enable"), at: index)
+                }
+            case "HMGetHelpMenuHandle":
+                // HMGetHelpMenuHandle(mh): the system's Help menu, ID -16490, which programs add items to.
+                if helpMenu == nil {
+                    helpMenu = try handle(for: Menu(menuID: -16490, title: PascalString("Help")), &heap)
+                }
+                try heap.memory.write(GuestPortCodec.bytes(helpMenu!), at: a[0])
+                frame.returnGPR = 0
+            case "CountMItems", "CountMenuItems":
+                guard let menu = menus[a[0]] else { return false }
+                frame.returnGPR = UInt32(menu.count)
+            case "DeleteMenu":
+                bar.remove(menuID: short)
+            case "DisposeMenu":
+                guard menus.removeValue(forKey: a[0]) != nil else { return false }
+                resourceMenus = resourceMenus.filter { $0.value != a[0] }
+                heap.disposeHandle(a[0])
+            case "SetMCEntries", "CalcMenuSize", "InvalMenuBar":
+                // No menu colors or measured menus are kept, and the bar is drawn when DrawMenuBar asks.
+                break
             case "InsertMenu":
                 guard let menu = menus[a[0]] else { return false }
                 bar.insert(menu, beforeID: Int16(truncatingIfNeeded: a[1]))
@@ -118,6 +188,18 @@ final class HeadlessMenuManager {
             heap.keepMemoryFault()
         }
         return true
+    }
+
+    /// A handle to a MenuInfo record naming the menu: its ID, no size yet, all items enabled, its title.
+    private func handle(for menu: Menu, _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
+        let title = menu.title.bytes
+        let handle = heap.newHandle(size: Int32(15 + title.count), clear: true)
+        guard handle != 0 else { throw .memoryFull }
+        var record = GuestPortCodec.bytes(UInt16(bitPattern: menu.menuID)) + [UInt8](repeating: 0, count: 8)
+        record += [0xFF, 0xFF, 0xFF, 0xFF, UInt8(title.count)] + title
+        try heap.memory.write(record, at: try heap.memory.load32(handle))
+        menus[handle] = menu
+        return handle
     }
 
     private static func string(at address: UInt32, _ heap: GuestHeap) throws(MacError) -> [UInt8] {

@@ -15,7 +15,8 @@ if(PEFKIT_BUILD_BLUEBOX)
   pefkit_add_c_module(CMORA SOURCES
     CMORA/mora_bridge.c
     CMORA/mora_import_stub.c
-    CMORA/mora_trampoline.S)
+    CMORA/mora_trampoline.S
+    CMORA/lowmem.c)
   pefkit_add_c_module(CMusashi SOURCES CMusashi/musashi_stub.c)
   target_compile_definitions(CMusashi PRIVATE MUSASHI_CNF="m68kconf.h")
 

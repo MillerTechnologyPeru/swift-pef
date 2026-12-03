@@ -12,11 +12,13 @@ final class GuestWindows {
         let variant: Int16
         /// Whether NewWindow allocated the record, so DisposeWindow frees it.
         let ownsRecord: Bool
+        /// Whether NewCWindow made it, so its port is a color port.
+        let isColor: Bool
         /// The activation the record's hilited was last set from; HiliteWindow may change the field since.
         var wasActive = false
 
-        init(window: Window, variant: Int16, ownsRecord: Bool) {
-            (self.window, self.variant, self.ownsRecord) = (window, variant, ownsRecord)
+        init(window: Window, variant: Int16, ownsRecord: Bool, isColor: Bool) {
+            (self.window, self.variant, self.ownsRecord, self.isColor) = (window, variant, ownsRecord, isColor)
         }
     }
 
@@ -31,12 +33,20 @@ final class GuestWindows {
         "NewWindow", "DisposeWindow", "CloseWindow", "FrontWindow", "ShowWindow", "HideWindow", "ShowHide",
         "SelectWindow", "SendBehind", "HiliteWindow", "MoveWindow", "SizeWindow", "SetWTitle", "GetWTitle",
         "SetWRefCon", "GetWRefCon", "GetWVariant", "BeginUpdate", "EndUpdate", "InvalRect", "ValidRect",
+        "NewCWindow", "FindWindow", "DragWindow", "TrackGoAway",
     ]
+
+    /// The frontmost window with something to redraw, for an update event.
+    var windowNeedingUpdate: UInt32? {
+        manager.windows.first { $0.isVisible && !$0.updateRegion.isEmpty }.flatMap { address(of: $0) }
+    }
 
     /// Returns false for a symbol this doesn't serve, a window it didn't make, or a window definition
     /// it doesn't have.
+    /// `input` is the mouse that DragWindow and TrackGoAway follow. No host feeds it while a call runs, so
+    /// they answer for a button already released, and refuse one held down.
     func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
-                  ports: inout GuestPorts, fonts: FontRegistry) -> Bool {
+                  ports: inout GuestPorts, fonts: FontRegistry, input: InputState) -> Bool {
         guard Self.symbols.contains(symbol) else { return false }
         let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(8)) }
         heap.memory.clearFault()
@@ -45,11 +55,18 @@ final class GuestWindows {
             case "FrontWindow":
                 frame.returnGPR = manager.frontWindow.flatMap { address(of: $0) } ?? 0
                 return true
-            case "NewWindow":
+            case "NewWindow", "NewCWindow":
                 guard let definition = ClassicWindowDefinition(procID: Int16(truncatingIfNeeded: a[4])) else {
                     return false
                 }
-                frame.returnGPR = try newWindow(a, definition, &heap)
+                frame.returnGPR = try newWindow(a, definition, color: symbol == "NewCWindow", &heap)
+            case "FindWindow":
+                // FindWindow(thePoint, window): the point is passed by value, v in the high half.
+                let hit = manager.findWindow(at: Self.point(a[0]))
+                let found = hit.window.flatMap { address(of: $0) } ?? 0
+                try heap.memory.write(GuestPortCodec.bytes(found), at: a[1])
+                frame.returnGPR = UInt32(UInt16(bitPattern: hit.part.rawValue))
+                return true
             case "InvalRect", "ValidRect":
                 // These act on the current port, which must be a window's.
                 guard let window = entries[ports.current]?.window else { return false }
@@ -62,6 +79,15 @@ final class GuestWindows {
                 let window = entry.window
                 var record = try self.record(at: a[0], heap)
                 switch symbol {
+                case "DragWindow":
+                    // DragWindow(theWindow, startPt, boundsRect).
+                    guard !input.buttonDown else { return false }
+                    let drag = WindowDrag(window: window, start: Self.point(a[1]), limit: try Self.rect(at: a[2], heap))
+                    drag.end(at: input.mouse == .zero ? drag.start : input.mouse)
+                case "TrackGoAway":
+                    guard !input.buttonDown else { return false }
+                    let point = input.mouse == .zero ? Self.point(a[1]) : input.mouse
+                    frame.returnGPR = window.isTracking(.closeBox, at: point) ? 1 : 0
                 case "DisposeWindow", "CloseWindow":
                     try dispose(a[0], entry, record, freeing: symbol == "DisposeWindow", &heap, &ports)
                 case "ShowWindow":
@@ -76,7 +102,7 @@ final class GuestWindows {
                     if let other = a[1] == 0 ? manager.windows.last : entries[a[1]]?.window { window.sendBehind(other) }
                 case "HiliteWindow":
                     record.isHighlighted = a[1] & 0xFF != 0
-                    try heap.memory.write(record.bytes, at: a[0])
+                    try Self.writeFields(record, at: a[0], &heap)
                 case "MoveWindow":
                     window.move(h: Int16(truncatingIfNeeded: a[1]), v: Int16(truncatingIfNeeded: a[2]),
                                 front: a[3] & 0xFF != 0)
@@ -87,7 +113,7 @@ final class GuestWindows {
                     try heap.memory.write([UInt8(window.title.bytes.count)] + window.title.bytes, at: a[1])
                 case "SetWRefCon":
                     record.referenceConstant = a[1]
-                    try heap.memory.write(record.bytes, at: a[0])
+                    try Self.writeFields(record, at: a[0], &heap)
                 case "GetWRefCon": frame.returnGPR = record.referenceConstant
                 case "GetWVariant": frame.returnGPR = UInt32(UInt16(bitPattern: entry.variant))
                 case "BeginUpdate": window.beginUpdate()
@@ -107,7 +133,7 @@ final class GuestWindows {
     }
 
     /// NewWindow(wStorage, boundsRect, title, visible, procID, behind, goAwayFlag, refCon).
-    private func newWindow(_ a: [UInt32], _ definition: ClassicWindowDefinition,
+    private func newWindow(_ a: [UInt32], _ definition: ClassicWindowDefinition, color: Bool,
                            _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
         let bounds = try Self.rect(at: a[1], heap)
         let title = try Self.string(at: a[2], heap)
@@ -136,7 +162,17 @@ final class GuestWindows {
         let address = a[0] != 0 ? a[0] : heap.newPointer(size: Int32(GuestWindowRecord.byteCount), clear: true)
         guard address != 0 else { throw .memoryFull }
         try heap.memory.write(record.bytes, at: address)
-        entries[address] = Entry(window: window, variant: definition.variant, ownsRecord: a[0] == 0)
+        if color {
+            // The same screen, 1 bit deep, named by a PixMap.
+            let pixMap = try GuestPortCodec.newPixMap(base: GuestQuickDrawGlobals.screenAddress,
+                                                      rowBytes: UInt16(GuestQuickDrawGlobals.screenRowBytes),
+                                                      bounds: GuestQuickDrawGlobals.screenBounds, &heap)
+            try GuestPortCodec.initializeColor(at: address, pixMapHandle: pixMap, portRect: record.port.portRect,
+                                               visibleRegion: record.port.visibleRegion,
+                                               clipRegion: record.port.clipRegion, font: 1, &heap)
+        }
+        entries[address] = Entry(window: window, variant: definition.variant, ownsRecord: a[0] == 0,
+                                 isColor: color)
 
         // behind: -1 is in front of all, nil behind them all.
         let behind = a[5]
@@ -153,6 +189,9 @@ final class GuestWindows {
 
     private func dispose(_ address: UInt32, _ entry: Entry, _ record: GuestWindowRecord, freeing: Bool,
                          _ heap: inout GuestHeap, _ ports: inout GuestPorts) throws(MacError) {
+        if entry.isColor {
+            heap.disposeHandle(try GuestPortCodec.pixMapHandle(of: address, heap))
+        }
         entry.window.dispose()
         entries[address] = nil
         ports.forget(address)
@@ -191,12 +230,32 @@ final class GuestWindows {
             try heap.memory.write(title, at: try heap.memory.load32(record.titleHandle))
             // The title is drawn in the system font.
             record.titleWidth = Int16(clamping: Port(portRect: .zero).textWidth(macRoman: window.title.bytes, fonts: fonts))
-            try heap.memory.write(record.bytes, at: pointer)
+            if entry.isColor {
+                // Only the window's own fields; its port is a color port, written through the codec.
+                var port = try GuestPortCodec.read(pointer, heap)
+                (port.bounds, port.portRect) = (record.port.bounds, record.port.portRect)
+                try GuestPortCodec.write(port, at: pointer, &heap)
+                try heap.memory.write(Array(record.bytes.dropFirst(GrafPortRecord.byteCount)),
+                                      at: pointer &+ UInt32(GrafPortRecord.byteCount))
+            } else {
+                try heap.memory.write(record.bytes, at: pointer)
+            }
         }
     }
 
     private func record(at address: UInt32, _ heap: GuestHeap) throws(MacError) -> GuestWindowRecord {
         try GuestWindowRecord(bytes: try heap.memory.read(address, count: GuestWindowRecord.byteCount))
+    }
+
+    /// A window record's fields after its port, which stays as it is.
+    private static func writeFields(_ record: GuestWindowRecord, at address: UInt32,
+                                    _ heap: inout GuestHeap) throws(MacError) {
+        try heap.memory.write(Array(record.bytes.dropFirst(GrafPortRecord.byteCount)),
+                              at: address &+ UInt32(GrafPortRecord.byteCount))
+    }
+
+    private static func point(_ value: UInt32) -> Point {
+        Point(v: Int16(truncatingIfNeeded: value >> 16), h: Int16(truncatingIfNeeded: value))
     }
 
     private static func newRegion(_ heap: inout GuestHeap) throws(MacError) -> UInt32 {

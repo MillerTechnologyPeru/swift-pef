@@ -12,4 +12,12 @@
 #define LM_CURRENT_A5_OFFSET 0x0904u // UInt32: Current A5 world pointer
 #define LM_MEM_TOP_OFFSET    0x0108u // UInt32: Top of logical RAM
 
+/// Maps the low-memory page at address zero, read-only, for natively executed code, which reads the
+/// globals directly. Returns 0 where that isn't possible: not PowerPC Linux, or `vm.mmap_min_addr`
+/// above zero.
+int mora_low_memory_map(void);
+
+/// Stores the Time global. Does nothing if the page isn't mapped.
+void mora_low_memory_set_time(uint32_t seconds);
+
 #endif // CMORA_LOWMEM_H

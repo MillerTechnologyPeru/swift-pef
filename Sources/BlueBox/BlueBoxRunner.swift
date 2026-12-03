@@ -233,6 +233,15 @@ enum BlueBoxRunner {
                                         byteCount: GuestTextEdit.byteCount, writable: true))
         try memory.commit(at: GuestHeap.address, byteCount: Int(GuestHeap.byteCount))
         regions.append(PPC32MemoryRegion(address: GuestHeap.address, byteCount: GuestHeap.byteCount, writable: true))
+        // Only the global itself is readable, so a nil pointer still faults.
+        try memory.commit(at: GuestLowMemory.time, byteCount: 4)
+        regions.append(PPC32MemoryRegion(address: GuestLowMemory.time, byteCount: 4, writable: false))
+        func updateLowMemory() {
+            GuestLowMemory.timeBytes.withUnsafeBytes {
+                memory.hostPointer(for: GuestLowMemory.time).copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            }
+        }
+        updateLowMemory()
         let resources = try resourceFork.map { try ResourceFile(bytes: $0) }
         let fragmentSymbols = try allocations.withUnsafeBufferPointer { sections in
             try importedAddresses.withUnsafeBufferPointer { imports in
@@ -274,6 +283,7 @@ enum BlueBoxRunner {
                     },
                     dispatchImport: { index, frame in
                         guard Int(index) < imports.count else { return false }
+                        updateLowMemory()
                         if traceImports { print("import \(imports[Int(index)].library):\(imports[Int(index)].symbol)") }
                         return toolbox.dispatch(imports[Int(index)], frame: &frame, readGuest: { address, count in
                             guard count >= 0,

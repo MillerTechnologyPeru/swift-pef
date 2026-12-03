@@ -1,0 +1,31 @@
+#include "lowmem.h"
+
+#if defined(__linux__) && (defined(__powerpc__) || defined(__ppc__)) && !defined(__powerpc64__)
+#include <sys/mman.h>
+
+static int mapped;
+
+int mora_low_memory_map(void) {
+    if (mapped) { return 1; }
+    /* The one mapping that has to be placed exactly: nothing else lives at address zero. */
+    void *page = mmap((void *)LOWMEM_BASE_ADDRESS, LOWMEM_PAGE_SIZE, PROT_READ,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (page == MAP_FAILED) { return 0; }
+    mapped = 1;
+    return 1;
+}
+
+void mora_low_memory_set_time(uint32_t seconds) {
+    if (!mapped) { return; }
+    /* Read-only except while it is brought up to date, so a program's stray null write still faults. */
+    if (mprotect((void *)LOWMEM_BASE_ADDRESS, LOWMEM_PAGE_SIZE, PROT_READ | PROT_WRITE) != 0) { return; }
+    *(volatile uint32_t *)LM_TIME_OFFSET = seconds;
+    mprotect((void *)LOWMEM_BASE_ADDRESS, LOWMEM_PAGE_SIZE, PROT_READ);
+}
+
+#else
+
+int mora_low_memory_map(void) { return 0; }
+void mora_low_memory_set_time(uint32_t seconds) { (void)seconds; }
+
+#endif

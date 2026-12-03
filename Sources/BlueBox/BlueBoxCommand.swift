@@ -62,6 +62,16 @@ struct BlueBoxCommand: ParsableCommand {
             }
             var unsupported: GuestImport?
             let toolboxMemory = try NativeToolboxMemory()
+            // Not required to launch: only a program that reads a low-memory global needs it.
+            func mapLowMemory() {
+                if !NativeToolbox.mapLowMemory() {
+                    FileHandle.standardError.write(Data(("bluebox: no low memory (vm.mmap_min_addr is above 0); "
+                        + "a program that reads it will crash\n").utf8))
+                }
+            }
+            // With a window it waits until the window is open: with page zero mapped, Mesa takes a null
+            // pointer for one it can follow while it sets up, and crashes.
+            if !window { mapLowMemory() }
             let resources = try application.resourceFork.map { try ResourceFile(bytes: $0) }
             var toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file])
             let fragmentName = file.name
@@ -75,6 +85,8 @@ struct BlueBoxCommand: ParsableCommand {
                                         prepared: { image in
                     toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file],
                                             image: image, name: fragmentName)
+                    // A tick is about a sixtieth of a second. Capped so the window stays answered.
+                    toolbox.onIdle { ticks in usleep(min(ticks, 30) * 16_626) }
                 }) { imported, frame, memory in
                     if traceImports {
                         var detail = ""
@@ -91,6 +103,7 @@ struct BlueBoxCommand: ParsableCommand {
                             screenWindow = try GuestScreenWindow(screen: toolboxMemory.screenPixels,
                                                                  title: "BlueBox",
                                                                  fullScreen: fillsDisplay)
+                            mapLowMemory()
                         } catch {
                             windowError = error
                             return false
@@ -101,6 +114,8 @@ struct BlueBoxCommand: ParsableCommand {
                         return false
                     }
                     screenWindow?.refresh()
+                    // Nothing tells the program its window went away, so the run ends here.
+                    if screenWindow?.isClosed == true { return false }
                     if traceImports { print("  -> \(hex(frame.returnGPR))") }
                     return true
                 }
@@ -120,6 +135,11 @@ struct BlueBoxCommand: ParsableCommand {
             }
             if toolbox.runtime.hasExited {
                 print("Exited to the shell")
+                print("Serviced \(handled) Toolbox imports")
+                Foundation.exit(0)
+            }
+            if screenWindow?.isClosed == true {
+                print("Window closed")
                 print("Serviced \(handled) Toolbox imports")
                 Foundation.exit(0)
             }

@@ -68,6 +68,9 @@ struct ToolboxRuntime {
     /// Low-level event kinds in chronological order; host input delivery is still pending.
     var pendingEventKinds: [UInt16] = []
 
+    /// Called with the ticks WaitNextEvent was told it may sleep; the host decides whether to.
+    var idle: (UInt32) -> Void = { _ in }
+
     /// Whether the program has called ExitToShell.
     private(set) var hasExited = false
 
@@ -130,8 +133,32 @@ struct ToolboxRuntime {
             return true
         }
         if let windows, GuestWindows.symbols.contains(symbol.symbol),
-           windows.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, fonts: initializeFonts()) {
+           windows.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, fonts: initializeFonts(),
+                            input: input) {
             quickDraw.currentPort = ports.currentPort
+            handledImportCount += 1
+            return true
+        }
+        if GuestGWorlds.symbols.contains(symbol.symbol) {
+            guard let screen,
+                  GuestGWorlds.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, screen: screen,
+                                        thePort: globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength })
+            else { return false }
+            quickDraw.currentPort = ports.currentPort
+            handledImportCount += 1
+            return true
+        }
+        if HeadlessMenuManager.symbols.contains(symbol.symbol) {
+            guard let menuManager,
+                  menuManager.dispatch(symbol.symbol, frame: &frame, heap: &heap, fonts: initializeFonts(),
+                                       resources: resourceChain) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        if GuestMiscCalls.symbols.contains(symbol.symbol) {
+            guard GuestMiscCalls.dispatch(symbol.symbol, frame: &frame, heap: &heap, files: fileManager) else {
+                return false
+            }
             handledImportCount += 1
             return true
         }
@@ -256,10 +283,6 @@ struct ToolboxRuntime {
              "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam",
              "GetNextEvent", "EventAvail", "WaitNextEvent":
             guard let readGuest, let writeGuest else { return false }
-            if symbol.symbol == "WaitNextEvent" {
-                let arguments = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self)) }
-                guard arguments[2] == 0, arguments[3] == 0 else { return false }
-            }
             do {
                 try dispatchAppleEvent(symbol.symbol, frame: &frame, read: readGuest, write: writeGuest)
             } catch let fault as ToolboxMemoryFault {
@@ -299,7 +322,7 @@ struct ToolboxRuntime {
             } catch {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             }
-        case "StopAlert":
+        case "StopAlert", "NoteAlert", "CautionAlert":
             guard resourceChain.current != 0, let dialogs, let screen = quickDraw.mainDevice else { return false }
             let arguments = withUnsafeBytes(of: frame.gpr) { bytes in
                 let registers = bytes.bindMemory(to: UInt32.self)
@@ -700,7 +723,7 @@ struct ToolboxRuntime {
         case "InitMenus":
             guard windowManagerPort != nil, let screen = quickDraw.mainDevice else { return false }
             if let menuManager {
-                menuManager.drawMenuBar()
+                menuManager.draw(fonts: initializeFonts())
             } else {
                 menuManager = HeadlessMenuManager(screen: screen)
             }
@@ -708,7 +731,7 @@ struct ToolboxRuntime {
             frame.returnGPR = UInt32(HeadlessMenuManager.barHeight)
         case "DrawMenuBar":
             guard let menuManager else { return false }
-            menuManager.drawMenuBar()
+            menuManager.draw(fonts: initializeFonts())
         case "ClearMenuBar":
             guard let menuManager else { return false }
             menuManager.clearMenuBar()
@@ -1180,19 +1203,30 @@ extension ToolboxRuntime {
         frame.returnGPR = 0
         switch name {
         case "GetNextEvent", "EventAvail", "WaitNextEvent":
-            // Headless retrieval only: sleeping and mouse-region transitions require a host event source.
-            if name == "WaitNextEvent", a[2] != 0 || a[3] != 0 { throw MacError.unimplemented }
-            let found = launchEventAvailable && UInt16(truncatingIfNeeded: a[0]) & 0x0400 != 0
-            let record: [UInt8] = found
-                ? [0, 23] + Coding.word(AppleEvent.Core.eventClass.rawValue) + Coding.word(ticks())
+            // No host feeds mouse or keys yet, so only the launch event, update events and null events
+            // come, and WaitNextEvent's mouse region reports nothing.
+            let mask = UInt16(truncatingIfNeeded: a[0])
+            let launch = launchEventAvailable && mask & 0x0400 != 0
+            // updateEvt, whose message is the window.
+            let update = !launch && mask & 0x0040 != 0 ? windows?.windowNeedingUpdate : nil
+            let where_ = GuestPortCodec.bytes(input.mouse)
+            let record: [UInt8]
+            if launch {
+                record = [0, 23] + Coding.word(AppleEvent.Core.eventClass.rawValue) + Coding.word(ticks())
                     + Coding.word(AppleEvent.Core.openApplication.rawValue) + [0, 0]
-                : [0, 0] + Coding.word(0) + Coding.word(ticks()) + [0, 0, 0, 0, 0, 0]
+            } else if let update {
+                record = [0, 6] + Coding.word(update) + Coding.word(ticks()) + where_ + [0, 0]
+            } else {
+                record = [0, 0] + Coding.word(0) + Coding.word(ticks()) + where_ + [0, 0]
+            }
             try Coding.write(a[1], bytes: record, using: write)
-            if found, name != "EventAvail" {
+            if launch, name != "EventAvail" {
                 launchEventAvailable = false
                 deliveredAppleEventRecord = record
             }
-            frame.returnGPR = found ? 1 : 0
+            frame.returnGPR = launch || update != nil ? 1 : 0
+            // With nothing to report, WaitNextEvent gives the time away.
+            if name == "WaitNextEvent", !launch, update == nil { idle(a[2]) }
         case "AECreateDesc":
             try Coding.write(a[3], bytes: Coding.word(DescriptorType.null.rawValue) + Coding.word(0), using: write)
             guard Int32(bitPattern: a[2]) >= 0 else { throw MacError.parameter }

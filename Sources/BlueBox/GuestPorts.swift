@@ -9,6 +9,8 @@ struct GuestPorts {
     /// The current port's address; 0 before any port is opened.
     private(set) var current: UInt32 = 0
     private var ports: [UInt32: Port] = [:]
+    /// Color ports keep their patterns here, since their records hold pixel pattern handles.
+    private var colorPatterns: [UInt32: (pen: Pattern, back: Pattern, fill: Pattern)] = [:]
 
     /// The Graphite port for the current guest port.
     var currentPort: Port? { ports[current] }
@@ -32,24 +34,22 @@ struct GuestPorts {
     /// A port whose memory is gone; if it was current, there is no current port.
     mutating func forget(_ address: UInt32) {
         ports[address] = nil
+        colorPatterns[address] = nil
         if current == address { current = 0 }
     }
 
-    /// Draws with the current port over the screen's pixels, then writes back what drawing changed (the
-    /// pen's location). The port is read from its record each time, regions included, since the window
-    /// calls and the program both change them. Returns false when there is no current port or its bits
-    /// aren't the screen's: guest bitmaps elsewhere aren't drawn into yet.
+    /// Draws with the current port, then writes back what drawing changed (the pen's location). The port is
+    /// read from its record each time, regions included, since the window calls and the program both
+    /// change them. Its pixels are the screen's or other 1-bit memory's. Returns false when there is no
+    /// current port or its pixels can't be drawn into.
     mutating func draw(on screen: PixelBuffer, heap: inout GuestHeap,
                        _ body: (Port) -> Void) throws(MacError) -> Bool {
         guard current != 0 else { return false }
         var record = try record(at: current, heap)
-        // The record is guest memory: its bounds must not reach past the screen's rows.
-        guard record.baseAddress == GuestQuickDrawGlobals.screenAddress,
-              record.rowBytes == UInt16(GuestQuickDrawGlobals.screenRowBytes),
-              record.bounds.width <= screen.width, record.bounds.height <= screen.height else { return false }
+        guard let bitmap = try GuestBitmap(base: record.baseAddress, rowBytes: record.rowBytes,
+                                           bounds: record.bounds, screen: screen, heap) else { return false }
         let port = try mirror(current, record, heap)
-        port.pixels = PixelBuffer(wrapping: screen.baseAddress, rowBytes: screen.rowBytes,
-                                  bounds: record.bounds, format: screen.format)
+        port.pixels = bitmap.pixels
         port.apply(record)
         if record.visibleRegion != 0 {
             port.visibleRegion = try GuestRegionManager.load(record.visibleRegion, &heap)
@@ -59,8 +59,17 @@ struct GuestPorts {
         }
         body(port)
         port.store(in: &record)
-        try heap.memory.write(record.bytes, at: current)
+        // The mirror must not keep pixels that were only a copy.
+        port.pixels = nil
+        try bitmap.store(&heap)
+        try GuestPortCodec.write(record, at: current, &heap)
         return true
+    }
+
+    /// SetPort for a port made by another call (SetGWorld). Nil changes nothing.
+    mutating func setPort(_ address: UInt32, heap: inout GuestHeap, thePort: UInt32?) throws(MacError) {
+        guard address != 0 else { return }
+        try select(address, try record(at: address, heap), &heap, thePort: thePort)
     }
 
     /// Returns false for a symbol this doesn't serve, and for a call that needs a current port when there
@@ -180,12 +189,19 @@ struct GuestPorts {
             }
             port.store(in: &record)
             port.apply(record)
-            try heap.memory.write(record.bytes, at: current)
+            if try GuestPortCodec.isColor(current, heap) {
+                colorPatterns[current] = (record.pen.pattern, record.backPattern, record.fillPattern)
+            }
+            try GuestPortCodec.write(record, at: current, &heap)
         }
     }
 
     private func record(at address: UInt32, _ heap: GuestHeap) throws(MacError) -> GrafPortRecord {
-        try GrafPortRecord(bytes: try heap.memory.read(address, count: GrafPortRecord.byteCount))
+        var record = try GuestPortCodec.read(address, heap)
+        if let patterns = colorPatterns[address] {
+            (record.pen.pattern, record.backPattern, record.fillPattern) = patterns
+        }
+        return record
     }
 
     /// The Graphite port for the record at an address, brought up to date with it.

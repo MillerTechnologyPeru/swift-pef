@@ -79,9 +79,13 @@ final class NativePEFImage {
         }
         try addresses.withUnsafeMutableBufferPointer { addresses in
             try loader.resolveImports(into: addresses, resolveLibrary: { (library, name) throws(PEFError) in
+                // A weak library or symbol resolves to zero, as one that isn't there: programs test for
+                // that before calling it. The interpreted runner does the same.
+                if library.isWeak { return nil }
                 libraryNames[library.nameOffset] = String(decoding: name, as: UTF8.self)
                 return library.nameOffset
             }, resolveSymbol: { (library, symbol, name) throws(PEFError) in
+                if symbol.isWeak { return nil }
                 guard let symbolClass = symbol.symbolClass else { throw .malformedLoaderSection }
                 let imported = GuestImport(library: libraryNames[library] ?? "?",
                                            symbol: String(decoding: name, as: UTF8.self),

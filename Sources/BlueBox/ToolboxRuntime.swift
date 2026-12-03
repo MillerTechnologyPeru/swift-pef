@@ -111,8 +111,11 @@ struct ToolboxRuntime {
         let bounds = GuestQuickDrawGlobals.screenBounds
         let pixels = screenPixels.map {
             PixelBuffer(wrapping: $0, rowBytes: GuestQuickDrawGlobals.screenRowBytes,
-                        bounds: bounds, format: .indexed(depth: 1))
-        } ?? PixelBuffer(bounds: bounds, format: .indexed(depth: 1))
+                        bounds: bounds, format: .argb32)
+        } ?? PixelBuffer(bounds: bounds, format: .argb32)
+        // Mac OS leaves the byte before a 32-bit pixel's red zero. The screen starts white.
+        pixels.alphaByte = 0
+        pixels.fill(bounds, with: pixels.value(for: .white))
         quickDraw = QuickDraw(screens: [GraphicsDevice(bounds: bounds, pixels: pixels, isScreen: true)])
     }
 

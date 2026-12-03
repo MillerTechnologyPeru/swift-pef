@@ -2,7 +2,7 @@
 import Foundation
 import Glibc
 
-/// Shows the guest's 1-bit screen in a desktop window while it runs, through SDL2 loaded at run time, so
+/// Shows the guest's 32-bit screen in a desktop window while it runs, through SDL2 loaded at run time, so
 /// BlueBox neither needs SDL to build nor to run without a window. The window's mouse and keyboard don't
 /// reach the guest yet; closing it is noticed.
 final class GuestScreenWindow {
@@ -35,11 +35,6 @@ final class GuestScreenWindow {
     private let height = Int(GuestQuickDrawGlobals.screenBounds.height)
     private let rowBytes = GuestQuickDrawGlobals.screenRowBytes
     private var shown: [UInt8] = []
-    private var pixels: [UInt32]
-    /// The eight pixels each screen byte stands for; a set bit is black.
-    private let expanded: [UInt32] = (0 ..< 256).flatMap { byte in
-        (0 ..< 8).map { byte & (0x80 >> $0) != 0 ? 0xFF00_0000 : 0xFFFF_FFFF }
-    }
     private var nextFrame = ContinuousClock.now
     /// Whether the user has asked to close the window.
     private(set) var isClosed = false
@@ -70,13 +65,15 @@ final class GuestScreenWindow {
         quit = try symbol("SDL_Quit", as: Quit.self)
 
         let video: UInt32 = 0x20, centered: Int32 = 0x2FFF_0000, software: UInt32 = 1
-        let argb8888: UInt32 = 0x1636_2004, streaming: Int32 = 1
+        // SDL_PIXELFORMAT_RGB888: a host word of an unused byte, red, green and blue, which on this big-endian
+        // host is the guest's own pixel.
+        let rgb888: UInt32 = 0x1616_1804, streaming: Int32 = 1
         // SDL_WINDOW_FULLSCREEN_DESKTOP: the whole screen at its own resolution.
         let flags: UInt32 = fullScreen ? 0x1001 : 0
         guard initialize(video) == 0,
               let window = createWindow(title, centered, centered, Int32(width), Int32(height), flags),
               let renderer = createRenderer(window, -1, software),
-              let texture = createTexture(renderer, argb8888, streaming, Int32(width), Int32(height)) else {
+              let texture = createTexture(renderer, rgb888, streaming, Int32(width), Int32(height)) else {
             throw BlueBoxError.invalidArguments("--window could not open a window: \(String(cString: getError()))")
         }
         _ = setLogicalSize(renderer, Int32(width), Int32(height))
@@ -84,7 +81,6 @@ final class GuestScreenWindow {
         self.renderer = renderer
         self.texture = texture
         self.screen = screen
-        pixels = [UInt32](repeating: 0, count: width * height)
     }
 
     /// Handles the window's events and shows the screen if it has changed, at most 30 times a second
@@ -105,20 +101,7 @@ final class GuestScreenWindow {
             return
         }
         shown = [UInt8](UnsafeRawBufferPointer(start: screen, count: count))
-        // Eight pixels at a time: pixel by pixel took most of a second a frame in a debug build on a G4.
-        // The screen is a whole number of bytes wide.
-        pixels.withUnsafeMutableBufferPointer { output in
-            expanded.withUnsafeBufferPointer { table in
-                shown.withUnsafeBufferPointer { input in
-                    var index = 0
-                    while index < input.count {
-                        memcpy(output.baseAddress! + index * 8, table.baseAddress! + Int(input[index]) * 8, 32)
-                        index += 1
-                    }
-                }
-            }
-        }
-        pixels.withUnsafeBytes { _ = updateTexture(texture, nil, $0.baseAddress!, Int32(width * 4)) }
+        _ = shown.withUnsafeBytes { updateTexture(texture, nil, $0.baseAddress!, Int32(rowBytes)) }
         _ = clear(renderer)
         _ = copy(renderer, texture, nil, nil)
         present(renderer)

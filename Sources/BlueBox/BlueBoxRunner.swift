@@ -132,8 +132,9 @@ enum BlueBoxRunner {
             try loader.resolveImports(
                 into: addresses,
                 resolveLibrary: { (library, name) throws(PEFError) in
-                    if library.isWeak { return nil }
-                    libraryNames[library.nameOffset] = String(decoding: name, as: UTF8.self)
+                    let libraryName = String(decoding: name, as: UTF8.self)
+                    if library.isWeak, !GuestImport.providesWeakLibrary(libraryName) { return nil }
+                    libraryNames[library.nameOffset] = libraryName
                     return library.nameOffset
                 },
                 resolveSymbol: { (library, symbol, name) throws(PEFError) in

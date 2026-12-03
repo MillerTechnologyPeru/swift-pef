@@ -5,7 +5,8 @@ import Graphite
 /// in guest memory is brought up to date with it, laid out and filled as Mac OS 9.2.2 did (Graphite's
 /// ReferenceTests/Retro68, WindowRecordCapture.c). Fields the program may write itself (the port's pen
 /// and text, windowKind, refCon, clipRgn) are left as they are. There is no window definition procedure
-/// in the guest, so windowDefProc and dataHandle are nil.
+/// in the guest, but programs call a window's through windowDefProc (to have its regions recalculated), so
+/// the field holds a stand-in that CallUniversalProc answers itself. dataHandle is nil.
 final class GuestWindows {
     private final class Entry {
         let window: Window
@@ -24,6 +25,23 @@ final class GuestWindows {
 
     private let manager: WindowManager
     private var entries: [UInt32: Entry] = [:]
+    /// The stand-in window definition: a locked handle, and the address of its block.
+    private var definition: (handle: UInt32, code: UInt32)?
+
+    /// Whether an address is the stand-in window definition's. Calling it has nothing to do: the Window
+    /// Manager's regions are always up to date.
+    func isDefinitionProcedure(_ address: UInt32) -> Bool { address != 0 && address == definition?.code }
+
+    private func definitionHandle(_ heap: inout GuestHeap) throws(MacError) -> UInt32 {
+        if let definition { return definition.handle }
+        let handle = heap.newHandle(size: 4, clear: true)
+        guard handle != 0 else { throw .memoryFull }
+        heap.update(handle, setting: .locked)
+        let code = try heap.memory.load32(handle)
+        try heap.memory.write(Array("WDEF".utf8), at: code)
+        definition = (handle, code)
+        return handle
+    }
 
     init(quickDraw: QuickDraw) {
         manager = WindowManager(quickDraw: quickDraw)
@@ -56,10 +74,15 @@ final class GuestWindows {
                 frame.returnGPR = manager.frontWindow.flatMap { address(of: $0) } ?? 0
                 return true
             case "NewWindow", "NewCWindow":
-                guard let definition = ClassicWindowDefinition(procID: Int16(truncatingIfNeeded: a[4])) else {
+                let procID = Int16(truncatingIfNeeded: a[4])
+                // The floating window definition, WDEF 124, isn't one Graphite has: its windows are laid out
+                // as noGrowDocProc's, keeping their own variant.
+                let isFloating = procID >> 4 == 124
+                guard let definition = ClassicWindowDefinition(procID: isFloating ? 4 : procID) else {
                     return false
                 }
-                frame.returnGPR = try newWindow(a, definition, color: symbol == "NewCWindow", &heap)
+                frame.returnGPR = try newWindow(a, definition, variant: isFloating ? procID & 0x0F : definition.variant,
+                                                color: symbol == "NewCWindow", &heap)
             case "FindWindow":
                 // FindWindow(thePoint, window): the point is passed by value, v in the high half.
                 let hit = manager.findWindow(at: Self.point(a[0]))
@@ -133,7 +156,7 @@ final class GuestWindows {
     }
 
     /// NewWindow(wStorage, boundsRect, title, visible, procID, behind, goAwayFlag, refCon).
-    private func newWindow(_ a: [UInt32], _ definition: ClassicWindowDefinition, color: Bool,
+    private func newWindow(_ a: [UInt32], _ definition: ClassicWindowDefinition, variant: Int16, color: Bool,
                            _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
         let bounds = try Self.rect(at: a[1], heap)
         let title = try Self.string(at: a[2], heap)
@@ -156,6 +179,7 @@ final class GuestWindows {
         record.updateRegion = try Self.newRegion(&heap)
         record.titleHandle = heap.newHandle(size: 1, clear: true)
         guard record.titleHandle != 0 else { throw .memoryFull }
+        record.definitionProc = try definitionHandle(&heap)
         record.hasGoAway = definition.recordsGoAway(goAway)
         record.zooms = definition.zooms
         record.referenceConstant = a[7]
@@ -171,7 +195,7 @@ final class GuestWindows {
                                                visibleRegion: record.port.visibleRegion,
                                                clipRegion: record.port.clipRegion, font: 1, &heap)
         }
-        entries[address] = Entry(window: window, variant: definition.variant, ownsRecord: a[0] == 0,
+        entries[address] = Entry(window: window, variant: variant, ownsRecord: a[0] == 0,
                                  isColor: color)
 
         // behind: -1 is in front of all, nil behind them all.

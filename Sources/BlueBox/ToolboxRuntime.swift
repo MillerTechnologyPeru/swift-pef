@@ -85,6 +85,8 @@ struct ToolboxRuntime {
 
     /// The screen's pixels, which the guest's ports draw into.
     var screen: PixelBuffer? { quickDraw.mainDevice?.pixels }
+    /// The frontmost shown window's content box on the screen and its title, if there is one.
+    var shownWindow: (content: Rect, title: [UInt8])? { windows?.shownWindow }
 
     /// Supplied screen memory must outlive this runtime and its QuickDraw objects.
     init(screenPixels: UnsafeMutableRawPointer? = nil,

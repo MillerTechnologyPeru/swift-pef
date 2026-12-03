@@ -185,6 +185,31 @@ import Testing
         #expect(!guest.serves("PlotIconID", [0x300, 0, 0, 500]).served)
     }
 
+    @Test func aDocumentWindowAndItsScrollBarAreDrawn() throws {
+        let guest = try GuestControlTests.Guest()
+        let window = guest.window()
+        let screen = try #require(guest.runtime.screen)
+        func pixel(_ v: Int16, _ h: Int16) -> UInt32 { screen.value(at: Point(v: v, h: h))! & 0xFF_FFFF }
+        // 'WIND' 128: content (40, 10, 140, 210), procID 8, so a structure from (18, 4) to (147, 217).
+        #expect(pixel(18, 4) == 0 && pixel(19, 5) == 0xFF_FFFF && pixel(20, 6) == 0xCC_CCCC)
+        #expect(pixel(40, 10) == 0xFF_FFFF)
+        // A scroll bar along the right edge, drawn when it is shown.
+        _ = guest.write(0x300, [255, 255, 0, 185, 0, 86, 0, 201])
+        _ = guest.write(0x310, [0])
+        _ = guest.write(0x1038, [0, 0, 0, 0])
+        let control = guest.call("NewControl", [window, 0x300, 0x310, 0, 0, 0, 100, 16], stack: 0x1000)
+        #expect(pixel(60, 200) == 0xFF_FFFF)
+        guest.call("ShowControl", [control])
+        // Its thumb at the top, and the line along its content side.
+        #expect(pixel(40, 197) == 0xCC_CCFF && pixel(60, 195) == 0)
+        guest.call("HideControl", [control])
+        #expect(pixel(60, 195) == 0xFF_FFFF)
+        guest.call("DrawGrowIcon", [window])
+        #expect(pixel(126, 196) == 0xFF_FFFF && pixel(130, 196 + 2) == 0xCC_CCCC)
+        guest.call("HideWindow", [window])
+        #expect(pixel(18, 4) == 0xFF_FFFF)
+    }
+
     @Test func aStringThatFitsIsNotTruncated() throws {
         let guest = try GuestControlTests.Guest()
         guest.call("SetPort", [guest.window()])

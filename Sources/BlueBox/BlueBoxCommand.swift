@@ -28,11 +28,11 @@ struct BlueBoxCommand: ParsableCommand {
     @Option(help: "Write the screen to this file as a PPM image when the run ends.")
     var framebuffer: String?
 
-    @Flag(help: "Show the screen in a window while the program runs (native PPC32 Linux, with SDL2).")
+    @Flag(help: """
+        Show the program's window on the desktop while it runs (native PPC32 Linux, with SDL2). \
+        BLUEBOX_DESKTOP=1 shows the guest's whole screen instead, and =fullscreen fills the display with it.
+        """)
     var window = false
-
-    @Flag(help: "With --window, fill the display with the guest's screen.")
-    var fullscreen = false
 
     @Flag(help: "Print each Toolbox import as it is called.")
     var traceImports = false
@@ -43,9 +43,6 @@ struct BlueBoxCommand: ParsableCommand {
     func validate() throws {
         if let maxInstructions, maxInstructions <= 0 {
             throw ValidationError("Instruction limit must be a positive integer")
-        }
-        if fullscreen, !window {
-            throw ValidationError("--fullscreen needs --window")
         }
     }
 
@@ -75,7 +72,9 @@ struct BlueBoxCommand: ParsableCommand {
             let resources = try application.resourceFork.map { try ResourceFile(bytes: $0) }
             var toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file])
             let fragmentName = file.name
-            let showsWindow = window, fillsDisplay = fullscreen
+            let showsWindow = window
+            let presentation = GuestScreenWindow.Presentation(
+                environment: ProcessInfo.processInfo.environment["BLUEBOX_DESKTOP"])
             var screenWindow: GuestScreenWindow?
             var windowError: (any Error)?
             var loadedImage: NativePEFImage?
@@ -95,7 +94,7 @@ struct BlueBoxCommand: ParsableCommand {
                     do {
                         screenWindow = try GuestScreenWindow(screen: toolboxMemory.screenPixels,
                                                              title: "BlueBox",
-                                                             fullScreen: fillsDisplay)
+                                                             presentation: presentation)
                         mapLowMemory()
                     } catch {
                         windowError = error
@@ -107,7 +106,7 @@ struct BlueBoxCommand: ParsableCommand {
                     return false
                 }
                 if let callback = toolbox.takeCallback(), !run(callback, for: &frame, memory) { return false }
-                screenWindow?.refresh()
+                screenWindow?.refresh(front: toolbox.runtime.shownWindow)
                 // Nothing tells the program its window went away, so the run ends here.
                 if screenWindow?.isClosed == true { return false }
                 if traceImports { print("  -> \(hex(frame.returnGPR))") }
@@ -147,7 +146,7 @@ struct BlueBoxCommand: ParsableCommand {
                 }) { serve($0, &$1, $2) }
             }
             if let windowError { throw windowError }
-            screenWindow?.refresh(force: true)
+            screenWindow?.refresh(front: toolbox.runtime.shownWindow, force: true)
             if let framebufferPath {
                 let screen = UnsafeRawBufferPointer(start: toolboxMemory.screenPixels,
                                                     count: GuestQuickDrawGlobals.screenByteCount)

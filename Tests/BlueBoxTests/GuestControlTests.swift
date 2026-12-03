@@ -5,7 +5,7 @@ import Testing
 
 /// Scroll bars in a window, and the coercion, uppercasing and desktop region calls BBEdit Lite makes beside them.
 @Suite struct GuestControlTests {
-    private final class Guest {
+    final class Guest {
         var memory: [UInt32: UInt8] = [:]
         var runtime: ToolboxRuntime
 
@@ -29,14 +29,15 @@ import Testing
             for (index, byte) in bytes.enumerated() { memory[address &+ UInt32(index)] = byte }
             return true
         }
-        func serves(_ name: String, _ arguments: [UInt32] = [], stack: UInt32 = 0) -> (served: Bool, result: UInt32) {
+        func serves(_ name: String, _ arguments: [UInt32] = [], stack: UInt32 = 0,
+                    library: String = "InterfaceLib") -> (served: Bool, result: UInt32) {
             var frame = MORAInvocationFrame()
             withUnsafeMutableBytes(of: &frame.gpr) { bytes in
                 let registers = bytes.bindMemory(to: UInt32.self)
                 for (index, value) in arguments.enumerated() { registers[index] = value }
             }
             frame.callerSP = stack
-            let served = runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector),
+            let served = runtime.dispatch(GuestImport(library: library, symbol: name, symbolClass: .tVector),
                                           frame: &frame, readGuest: read, writeGuest: write)
             return (served, frame.returnGPR)
         }
@@ -153,5 +154,64 @@ import Testing
         #expect(region != 0 && guest.call("GetGrayRgn") == region)
         let bytes = guest.read(guest.long(region), 10)!
         #expect(bytes == [0, 10, 0, 20, 0, 0, 1, 224, 2, 128])
+    }
+}
+
+/// The rest of what BBEdit Lite calls on the way to its event loop.
+@Suite struct GuestUntitledWindowTests {
+    @Test func colorsAreTheOldOnes() throws {
+        let guest = try GuestControlTests.Guest()
+        guest.call("SetPort", [guest.window()])
+        guest.call("GetForeColor", [0x200])
+        guest.call("GetBackColor", [0x208])
+        #expect(guest.read(0x200, 6)! == [0, 0, 0, 0, 0, 0])
+        #expect(guest.read(0x208, 6)! == [255, 255, 255, 255, 255, 255])
+        guest.call("RGBForeColor", [0x208])
+        guest.call("GetForeColor", [0x210])
+        #expect(guest.read(0x210, 6)! == guest.read(0x208, 6)!)
+        // No other color is matched to one of the old ones.
+        _ = guest.write(0x220, [0x12, 0x34, 0, 0, 0, 0])
+        #expect(!guest.serves("RGBForeColor", [0x220]).served)
+    }
+
+    @Test func trimmingsAreAcceptedAndNotDrawn() throws {
+        let guest = try GuestControlTests.Guest()
+        let window = guest.window()
+        let control = guest.call("GetNewControl", [128, window])
+        guest.call("Draw1Control", [control])
+        guest.call("DrawGrowIcon", [window])
+        #expect(!guest.serves("DrawGrowIcon", [0x1234]).served)
+        // The program has no icon 500.
+        #expect(!guest.serves("PlotIconID", [0x300, 0, 0, 500]).served)
+    }
+
+    @Test func aStringThatFitsIsNotTruncated() throws {
+        let guest = try GuestControlTests.Guest()
+        guest.call("SetPort", [guest.window()])
+        _ = guest.write(0x300, [3] + Array("Bar".utf8))
+        #expect(guest.call("TruncString", [200, 0x300, 0]) == 0)
+        #expect(!guest.serves("TruncString", [1, 0x300, 0]).served)
+    }
+
+    @Test func anObjectSpecifierIsMade() throws {
+        let guest = try GuestControlTests.Guest()
+        let create = { (dispose: UInt32) in
+            guest.serves("CreateObjSpecifier", [0x54787457, 0x200, 0x696E6478, 0x208, dispose, 0x210],
+                         library: "ObjectSupportLib")
+        }
+        #expect(guest.call("AECreateDesc", [0x6E756C6C, 0, 0, 0x200]) == 0)
+        _ = guest.write(0x300, Array("all ".utf8))
+        #expect(guest.call("AECreateDesc", [0x6162736F, 0x300, 4, 0x208]) == 0)
+        let made = create(0)
+        #expect(made.served && made.result == 0)
+        #expect(guest.long(0x210) == 0x6F626A20)
+        #expect(guest.call("GetHandleSize", [guest.long(0x214)]) == 68)
+        // It isn't counted, and duplicating it keeps its bytes.
+        #expect(Int32(bitPattern: guest.call("AECountItems", [0x210, 0x320])) == -1704)
+        #expect(guest.call("AEDuplicateDesc", [0x210, 0x218]) == 0)
+        #expect(guest.call("GetHandleSize", [guest.long(0x21C)]) == 68)
+        #expect(guest.call("AEDisposeDesc", [0x218]) == 0)
+        // Disposing of the inputs isn't served.
+        #expect(!create(1).served)
     }
 }

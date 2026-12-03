@@ -54,7 +54,7 @@ import Testing
         let guest = Guest()
         guest.call("OpenPort", [first])
         var record = try guest.record(first)
-        #expect(record.rowBytes == 80)
+        #expect(record.rowBytes == 2560)
         #expect(record.portRect == Rect(top: 0, left: 0, bottom: 480, right: 640))
         #expect(record.pen.size == Point(v: 1, h: 1) && record.pen.mode == .patCopy)
         #expect(record.text.mode == .srcOr && record.foreColor == 33 && record.backColor == 30)

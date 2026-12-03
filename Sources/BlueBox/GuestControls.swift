@@ -10,7 +10,7 @@ struct GuestControls {
         "NewControl", "GetNewControl", "DisposeControl", "KillControls", "ShowControl", "HideControl",
         "HiliteControl", "GetControlValue", "SetControlValue", "GetControlMinimum", "SetControlMinimum",
         "GetControlMaximum", "SetControlMaximum", "GetControlReference", "SetControlReference",
-        "GetControlTitle", "SetControlTitle", "MoveControl", "SizeControl", "GetControlVariant",
+        "GetControlTitle", "SetControlTitle", "MoveControl", "SizeControl", "GetControlVariant", "Draw1Control",
     ]
 
     /// Where a window's record holds its control list.
@@ -67,6 +67,8 @@ struct GuestControls {
                 var record = try self.record(a[0], heap)
                 let control = Self.model(record)
                 switch symbol {
+                // Accepted, and nothing drawn.
+                case "Draw1Control": return true
                 case "DisposeControl":
                     try dispose(a[0], &heap)
                     return true

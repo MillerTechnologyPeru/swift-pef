@@ -3,7 +3,9 @@ import Graphite
 
 /// The date, desk accessory and file calls a small application makes besides the managers' own.
 enum GuestMiscCalls {
-    static let symbols: Set<String> = ["SecondsToDate", "OpenDeskAcc", "FSWrite", "FlushVol", "GetVRefNum"]
+    static let symbols: Set<String> = ["SecondsToDate", "OpenDeskAcc", "FSWrite", "FlushVol", "GetVRefNum",
+                                       "UppercaseText", "LowercaseText", "GetLabel",
+                                       "HMGetBalloons"]
 
     static func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
                          files: GuestFileManager) -> Bool {
@@ -12,11 +14,37 @@ enum GuestMiscCalls {
         heap.memory.clearFault()
         do throws(MacError) {
             switch symbol {
+            case "GetLabel":
+                // GetLabel(labelNumber, labelColor, labelString): the Finder's labels, by the names Mac OS 9
+                // starts with. Their colors can't show on a 1-bit screen, so each is black.
+                let number = Int(reference)
+                guard (1 ... 7).contains(number) else {
+                    frame.returnGPR = UInt32(bitPattern: MacError.parameter.code)
+                    return true
+                }
+                let name = Array(["Essential", "Hot", "In Progress", "Cool", "Personal", "Project 1", "Project 2"][number - 1].utf8)
+                try heap.memory.write([UInt8](repeating: 0, count: 6), at: a[1])
+                try heap.memory.write([UInt8(name.count)] + name, at: a[2])
+                frame.returnGPR = 0
+            case "UppercaseText", "LowercaseText":
+                // (textPtr, len, script): in place, keeping diacritics. A character whose other case
+                // MacRoman lacks stays as it is.
+                let count = Int(Int16(truncatingIfNeeded: a[1]))
+                guard count > 0 else { break }
+                let text = try heap.memory.read(a[0], count: count).map { byte in
+                    let character = MacRoman.decode([byte])
+                    let changed = symbol == "UppercaseText" ? character.uppercased() : character.lowercased()
+                    return changed.count == 1 ? MacRoman.byte(changed.first!) ?? byte : byte
+                }
+                try heap.memory.write(text, at: a[0])
             case "SecondsToDate":
                 // SecondsToDate(secs, d): a DateTimeRec is seven words.
                 let parts = MacDate(classicSeconds: a[0]).parts
                 let words = [parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second, parts.dayOfWeek]
                 try heap.memory.write(words.flatMap { GuestPortCodec.bytes(UInt16(bitPattern: $0)) }, at: a[1])
+            case "HMGetBalloons":
+                // Balloon help starts off, and there is no Help menu command here to turn it on.
+                frame.returnGPR = 0
             case "OpenDeskAcc":
                 // There are no desk accessories to open.
                 frame.returnGPR = 0

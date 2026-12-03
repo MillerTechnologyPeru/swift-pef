@@ -58,6 +58,12 @@ final class GuestWindows {
         "GetNewWindow", "GetNewCWindow",
     ]
 
+    /// The frontmost shown window's content box on the screen and its title, for a host that shows the
+    /// program's window by itself.
+    var shownWindow: (content: Rect, title: [UInt8])? {
+        manager.windows.first { $0.isVisible }.map { ($0.uncollapsedContentBounds, $0.title.bytes) }
+    }
+
     /// The frontmost window with something to redraw, for an update event.
     var windowNeedingUpdate: UInt32? {
         manager.windows.first { $0.isVisible && !$0.updateRegion.isEmpty }.flatMap { address(of: $0) }

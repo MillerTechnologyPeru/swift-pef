@@ -60,7 +60,9 @@ struct GuestAppleEventDescriptors {
             try Self.write(address, bytes: Self.word(value.type.rawValue) + Self.word(0), using: write)
             return
         }
-        let handle = heap.loadedHandle(bytes: try Self.isStructured(value.type) ? value.classicData() : value.bytes)
+        // An object specifier is made keyed and read back as its bytes, which hold it as they are.
+        let handle = heap.loadedHandle(bytes: try Self.isStructured(value.type) || value.isKeyed
+            ? value.classicData() : value.bytes)
         if let fault = heap.memoryFault { throw fault }
         guard handle != 0 else { throw MacError(Int32(heap.lastError)) }
         do {

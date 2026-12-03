@@ -1,13 +1,19 @@
 import Graphite
 
-/// Classic AEDesc records contain a big-endian type and guest Handle, never a host pointer.
-/// Structured descriptors live in Graphite; their handle payload is intentionally opaque.
+/// Classic AEDesc records contain a big-endian type and guest Handle, never a host pointer. A list's, record's
+/// or event's handle holds what Mac OS 9.2.2 keeps there, which a program may rewrite itself, so it is read
+/// back each time. Every number in a guest's descriptor is big-endian.
 struct GuestAppleEventDescriptors {
     private struct Value {
-        let descriptor: Descriptor
+        let type: FourCharCode
         let generation: UInt64?
     }
+    /// The handles given to the guest, to tell a stale one from one it made itself.
     private var values: [UInt32: Value] = [:]
+
+    private static func isStructured(_ type: FourCharCode) -> Bool {
+        type == DescriptorType.list || type == DescriptorType.record || type == DescriptorType.appleEvent
+    }
 
     static func word(_ value: UInt32) -> [UInt8] {
         [UInt8(value >> 24), UInt8(truncatingIfNeeded: value >> 16),
@@ -35,16 +41,17 @@ struct GuestAppleEventDescriptors {
         let type = FourCharCode(Self.word(record))
         let handle = Self.word(record, 4)
         if type == DescriptorType.null, handle == 0 { return .null }
-        guard let owned = values[handle], owned.generation == heap.handleGeneration(handle),
-              owned.generation != nil, owned.descriptor.type == type else { throw MacError.notDescriptor }
-        var value = owned.descriptor
-        let size = heap.handleSize(handle)
-        guard heap.lastError == 0 else { throw MacError.notDescriptor }
-        if !value.isAppleEvent, !value.isList, !value.isKeyed {
-            let master = try Self.read(handle, count: 4, using: read)
-            value.bytes = size == 0 ? [] : try Self.read(Self.word(master), count: Int(size), using: read)
+        // A program may build a descriptor over a handle of its own. A flat one over a handle once given out
+        // for something else is stale.
+        if !Self.isStructured(type), let given = values[handle],
+           given.generation != heap.handleGeneration(handle) || given.type != type {
+            throw MacError.notDescriptor
         }
-        return value
+        let size = heap.handleSize(handle)
+        guard handle != 0, heap.lastError == 0 else { throw MacError.notDescriptor }
+        let master = Self.word(try Self.read(handle, count: 4, using: read))
+        let bytes = size == 0 ? [] : try Self.read(master, count: Int(size), using: read)
+        return Self.isStructured(type) ? try Descriptor(type: type, classicData: bytes) : Descriptor(type: type, bytes: bytes)
     }
 
     mutating func store(_ value: Descriptor, at address: UInt32, heap: inout GuestHeap,
@@ -53,7 +60,7 @@ struct GuestAppleEventDescriptors {
             try Self.write(address, bytes: Self.word(value.type.rawValue) + Self.word(0), using: write)
             return
         }
-        let handle = heap.loadedHandle(bytes: value.bytes)
+        let handle = heap.loadedHandle(bytes: try Self.isStructured(value.type) ? value.classicData() : value.bytes)
         if let fault = heap.memoryFault { throw fault }
         guard handle != 0 else { throw MacError(Int32(heap.lastError)) }
         do {
@@ -62,7 +69,7 @@ struct GuestAppleEventDescriptors {
             heap.disposeHandle(handle)
             throw error
         }
-        values[handle] = Value(descriptor: value, generation: heap.handleGeneration(handle))
+        values[handle] = Value(type: value.type, generation: heap.handleGeneration(handle))
     }
 
     mutating func dispose(at address: UInt32, heap: inout GuestHeap,
@@ -81,9 +88,9 @@ struct GuestAppleEventDescriptors {
 
     /// Replace structured contents while preserving the guest record and master pointer.
     mutating func update(_ value: Descriptor, at address: UInt32, heap: inout GuestHeap,
-                         read: (UInt32, Int) -> [UInt8]?) throws {
+                         read: (UInt32, Int) -> [UInt8]?, write: (UInt32, [UInt8]) -> Bool) throws {
         let existing = try load(at: address, heap: &heap, read: read)
-        guard existing.type == value.type, value.isList || value.isRecord || value.isAppleEvent else { throw MacError.wrongDataType }
+        guard existing.type == value.type, Self.isStructured(value.type) else { throw MacError.wrongDataType }
         // Bound host-side trees as well as the guest heap. Copies can otherwise nest indefinitely.
         var remaining = 4096
         var remainingBytes = Int(GuestHeap.byteCount)
@@ -95,8 +102,12 @@ struct GuestAppleEventDescriptors {
             for item in descriptor.attributes { try validate(item.descriptor, depth: depth + 1) }
         }
         try validate(value, depth: 0)
-        let record = try Self.read(address, count: 8, using: read)
-        let handle = Self.word(record, 4)
-        values[handle] = Value(descriptor: value, generation: heap.handleGeneration(handle))
+        let data = try value.classicData()
+        let handle = Self.word(try Self.read(address, count: 8, using: read), 4)
+        heap.setHandleSize(handle, Int32(data.count))
+        if let fault = heap.memoryFault { throw fault }
+        guard heap.lastError == 0 else { throw MacError(Int32(heap.lastError)) }
+        try Self.write(Self.word(try Self.read(handle, count: 4, using: read)), bytes: data, using: write)
+        values[handle] = Value(type: value.type, generation: heap.handleGeneration(handle))
     }
 }

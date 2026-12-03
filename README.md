@@ -120,11 +120,24 @@ or fault containment; an explicit instruction limit is rejected on PPC32.
 
 `SetRect`, `OffsetRect`, `InsetRect`, the rectangle and oval frame, paint, erase and invert calls,
 `LineTo`, `Line`, `DrawChar`, `DrawString`, `CharWidth` and `StringWidth` draw through Graphite with
-the current port into the 640x480, 1-bit screen; ports over other bitmaps are not drawn into.
+the current port into a 1-bit bitmap, the 640x480 screen or one in guest memory.
 `ExitToShell` ends the run. On PPC32 Linux, `--window` shows the screen while the program runs,
 through SDL2 loaded at run time, and `--fullscreen` scales it to the display. The window only shows:
 mouse and keyboard input don't reach the program, and window frames and title bars aren't drawn.
 [Examples/HelloWorld](Examples/HelloWorld) is a program that runs this way on an iBook G4.
+
+For [BigClock](https://github.com/geerlingguy/BigClock-Classic), `NewCWindow` makes a color port over
+the 1-bit screen, and `NewGWorld`, `SetGWorld`, `GetGWorldPixMap` and `CopyBits` work 1 bit deep.
+Menus are made, listed in the bar and answer `MenuKey`, but don't drop down. `FindWindow`,
+`DragWindow` and `TrackGoAway` answer for a released mouse. Event calls deliver the launch event,
+update events and null events, and a `WaitNextEvent` with nothing to report sleeps on PPC32.
+`SecondsToDate`, `FSWrite`, `FlushVol` and `GetVRefNum` are served; `OpenDeskAcc` opens nothing.
+BigClock draws its clock and date and then waits: with no input, it ends at the instruction limit or,
+on PPC32, when the window is closed. None of these calls have been compared with Mac OS 9.2.2.
+
+Programs may read the low-memory `Time` global at `0x20C` directly (Retro68's `GetDateTime` does),
+brought up to date at each Toolbox call. On PPC32 Linux that needs `vm.mmap_min_addr=0`; without it
+bluebox warns, and such a read crashes.
 
 ## Targets
 - **`PEFKit`**: Foundation-free Swift library (Embedded Swift validation pending) implementing the `Joy!peff` container parser, `pidata` pattern-initialized data decompressor, 16-bit loader relocation VM, `PEFComputeHashWord` symbol lookup, and Resource Fork readers (AppleDouble `._*`, MacBinary `.bin`, Linux `xattr`).

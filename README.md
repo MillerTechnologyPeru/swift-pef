@@ -121,9 +121,13 @@ or fault containment; an explicit instruction limit is rejected on PPC32.
 `SetRect`, `OffsetRect`, `InsetRect`, the rectangle and oval frame, paint, erase and invert calls,
 `LineTo`, `Line`, `DrawChar`, `DrawString`, `CharWidth` and `StringWidth` draw through Graphite with
 the current port, into the 32-bit 640x480 screen or a 1-bit or 32-bit bitmap in guest memory.
-`ExitToShell` ends the run. On PPC32 Linux, `--window` shows the screen while the program runs,
-through SDL2 loaded at run time, and `--fullscreen` scales it to the display. The window only shows:
-mouse and keyboard input don't reach the program, and window frames and title bars aren't drawn.
+`ExitToShell` ends the run. On PPC32 Linux, `--window` shows the program's frontmost window while it runs,
+through SDL2 loaded at run time: its content, as far as it is on the guest's screen, in a desktop window of
+that size and title, a Wayland one on a Wayland session. The program's other windows and its menu bar
+aren't shown. The whole guest screen is off by default: the environment variable `BLUEBOX_DESKTOP=1` shows
+it in a window instead, and `BLUEBOX_DESKTOP=fullscreen` scales it to the display. The window only shows:
+mouse and keyboard input don't reach the program, and window frames and title bars aren't drawn on the
+guest's screen.
 [Examples/HelloWorld](Examples/HelloWorld) is a program that runs this way on an iBook G4.
 
 For [BigClock](https://github.com/geerlingguy/BigClock-Classic), `NewCWindow` makes a color port over

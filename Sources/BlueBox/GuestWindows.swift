@@ -125,6 +125,20 @@ final class GuestWindows {
         try activate(address, replacing: old, &heap)
     }
 
+    /// ShowHide, which neither reorders nor activates, with one exception that no probe showed: an
+    /// unhighlighted window it shows with no other shown is activated. BBEdit Lite 6.1 shows its first window
+    /// so and asks for the activate event, and its window is active on Mac OS 9.2.2, though the same calls in
+    /// a probe brought none (Graphite's ReferenceTests/Retro68, LaunchSequenceCapture.c).
+    private func showHide(_ address: UInt32, _ window: Window, _ show: Bool,
+                          _ heap: inout GuestHeap) throws(MacError) {
+        let appears = show && !window.isVisible
+        window.showHide(show)
+        guard appears, manager.windows.allSatisfy({ $0 === window || !$0.isVisible }),
+              try !record(at: address, heap).isHighlighted else { return }
+        window.activate(true)
+        try activate(address, replacing: nil, &heap)
+    }
+
     /// SelectWindow: to the front, and active. Nothing for the front window that is already highlighted.
     private func select(_ address: UInt32, _ window: Window, _ heap: inout GuestHeap) throws(MacError) {
         let old = front
@@ -214,7 +228,7 @@ final class GuestWindows {
                     let wasFront = front == a[0]
                     window.hide()
                     if wasFront { try activate(front, replacing: a[0], &heap) }
-                case "ShowHide": window.showHide(a[1] & 0xFF != 0)
+                case "ShowHide": try showHide(a[0], window, a[1] & 0xFF != 0, &heap)
                 case "SelectWindow": try select(a[0], window, &heap)
                 case "SendBehind":
                     // Behind no window is behind them all.

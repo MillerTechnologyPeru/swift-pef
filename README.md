@@ -135,18 +135,23 @@ update events and null events, and a `WaitNextEvent` with nothing to report slee
 BigClock draws its clock and date and then waits: with no input, it ends at the instruction limit or,
 on PPC32, when the window is closed. None of these calls have been compared with Mac OS 9.2.2.
 
-BBEdit Lite 6.1 starts: it reaches its event loop and handles the launch event. Weak imports are absent
-except `ObjectSupportLib` and `ThreadsLib`, which every Mac OS 9 has. For it BlueBox also serves the desk
-scrap, the volume queue, the main graphics device, menus from resources, `AESend` to the program itself, and
-a stand-in window definition procedure. Lists, records and Apple events keep their data in Mac OS 9.2.2's
-layout, which BBEdit writes into itself to send itself a new-document event; handling it, BBEdit makes its
-untitled window from a `WIND` resource and gives it two scroll bars. It does not show the document yet: the
-run stops at `CreateObjSpecifier`, the first call it makes to build an Apple event object specifier.
+BBEdit Lite 6.1 starts: it reaches its event loop, handles the launch event, opens its untitled window and
+then idles. Weak imports are absent except `ObjectSupportLib` and `ThreadsLib`, which every Mac OS 9 has.
+For it BlueBox also serves the desk scrap, the volume queue, the main graphics device, menus from
+resources, `AESend` to the program itself, and a stand-in window definition procedure. Lists, records,
+object specifiers and Apple events keep their data in Mac OS 9.2.2's layout, which BBEdit writes into
+itself to send itself a new-document event.
+
+Little of that window shows: its title line and a few rules. Window frames aren't drawn, and
+`Draw1Control`, `DrawGrowIcon` and `PlotIconID` are accepted without drawing, so there are no scroll bars,
+grow box or icons. No mouse or keys reach it, so it can't be typed into.
 
 Scroll bars are the only controls served. Each is a record in guest memory laid out as Mac OS 9.2.2's, in its
-window's control list, and the value and range calls change it as they did there. Nothing is drawn, and there
-is no tracking or hit testing. Apart from the data layout and the control record, none of these calls have
-been compared with Mac OS 9.2.2.
+window's control list, and the value and range calls change it as they did there. There is no tracking or
+hit testing. `GetForeColor`, `RGBForeColor` and their background pairs serve only the eight old QuickDraw
+colors, `TruncString` only a string that already fits, and `CreateObjSpecifier` only inputs it isn't to
+dispose of. Apart from the data layouts and the control record, none of these calls have been compared with
+Mac OS 9.2.2.
 
 Programs may read the low-memory `Time` global at `0x20C` directly (Retro68's `GetDateTime` does),
 brought up to date at each Toolbox call. On PPC32 Linux that needs `vm.mmap_min_addr=0`; without it

@@ -35,6 +35,34 @@ struct GuestPorts {
         if current == address { current = 0 }
     }
 
+    /// Draws with the current port over the screen's pixels, then writes back what drawing changed (the
+    /// pen's location). The port is read from its record each time, regions included, since the window
+    /// calls and the program both change them. Returns false when there is no current port or its bits
+    /// aren't the screen's: guest bitmaps elsewhere aren't drawn into yet.
+    mutating func draw(on screen: PixelBuffer, heap: inout GuestHeap,
+                       _ body: (Port) -> Void) throws(MacError) -> Bool {
+        guard current != 0 else { return false }
+        var record = try record(at: current, heap)
+        // The record is guest memory: its bounds must not reach past the screen's rows.
+        guard record.baseAddress == GuestQuickDrawGlobals.screenAddress,
+              record.rowBytes == UInt16(GuestQuickDrawGlobals.screenRowBytes),
+              record.bounds.width <= screen.width, record.bounds.height <= screen.height else { return false }
+        let port = try mirror(current, record, heap)
+        port.pixels = PixelBuffer(wrapping: screen.baseAddress, rowBytes: screen.rowBytes,
+                                  bounds: record.bounds, format: screen.format)
+        port.apply(record)
+        if record.visibleRegion != 0 {
+            port.visibleRegion = try GuestRegionManager.load(record.visibleRegion, &heap)
+        }
+        if record.clipRegion != 0 {
+            port.clipRegion = try GuestRegionManager.load(record.clipRegion, &heap)
+        }
+        body(port)
+        port.store(in: &record)
+        try heap.memory.write(record.bytes, at: current)
+        return true
+    }
+
     /// Returns false for a symbol this doesn't serve, and for a call that needs a current port when there
     /// is none. `thePort` is the address of QuickDraw's thePort global, once InitGraf has given it.
     mutating func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,

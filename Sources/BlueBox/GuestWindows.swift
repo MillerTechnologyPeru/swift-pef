@@ -23,6 +23,9 @@ final class GuestWindows {
         }
     }
 
+    /// Whether an address is a window this made.
+    func contains(_ address: UInt32) -> Bool { entries[address] != nil }
+
     private let manager: WindowManager
     private var entries: [UInt32: Entry] = [:]
     /// The stand-in window definition: a locked handle, and the address of its block.

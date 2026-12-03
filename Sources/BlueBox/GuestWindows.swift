@@ -35,6 +35,9 @@ final class GuestWindows {
     /// What each window's frame last looked like on the screen.
     var drawn: [UInt32: DrawnFrame] = [:]
     private var entries: [UInt32: Entry] = [:]
+    /// The activate events still to be given, one of each as the Window Manager held them.
+    private var pendingDeactivate: UInt32?
+    private var pendingActivate: UInt32?
     /// The stand-in window definition: a locked handle, and the address of its block.
     private var definition: (handle: UInt32, code: UInt32)?
 
@@ -75,6 +78,64 @@ final class GuestWindows {
     /// The frontmost window with something to redraw, for an update event.
     var windowNeedingUpdate: UInt32? {
         manager.windows.first { $0.isVisible && !$0.updateRegion.isEmpty }.flatMap { address(of: $0) }
+    }
+
+    /// The next activate event: the window, and whether it is becoming the active one. The window going
+    /// inactive is told first. `removing` is false for EventAvail.
+    func activateEvent(removing: Bool) -> (window: UInt32, isActive: Bool)? {
+        if let window = pendingDeactivate {
+            if removing { pendingDeactivate = nil }
+            return (window, false)
+        }
+        guard let window = pendingActivate else { return nil }
+        if removing { pendingActivate = nil }
+        return (window, true)
+    }
+
+    /// Makes `new` the active window in `old`'s place, as Mac OS 9.2.2 did for ShowWindow, SelectWindow and
+    /// HideWindow (Graphite's ReferenceTests/Retro68, ActivateEventCapture.c): their records' hilited
+    /// change at once, and an event for each waits. A window made inactive before it was told that it
+    /// was active is told nothing.
+    private func activate(_ new: UInt32?, replacing old: UInt32?, _ heap: inout GuestHeap) throws(MacError) {
+        if let old {
+            if old == pendingActivate { pendingActivate = nil } else { pendingDeactivate = old }
+            try setHighlighted(old, false, &heap)
+        }
+        pendingActivate = new
+        if let new { try setHighlighted(new, true, &heap) }
+    }
+
+    private func setHighlighted(_ address: UInt32, _ isHighlighted: Bool,
+                                _ heap: inout GuestHeap) throws(MacError) {
+        var record = try self.record(at: address, heap)
+        record.isHighlighted = isHighlighted
+        try Self.writeFields(record, at: address, &heap)
+    }
+
+    private var front: UInt32? { manager.frontWindow.flatMap { address(of: $0) } }
+
+    /// ShowWindow, and NewWindow of a visible window, which don't reorder: a window that comes to be the
+    /// front one by being shown is the active one.
+    private func show(_ address: UInt32, _ window: Window, _ heap: inout GuestHeap) throws(MacError) {
+        guard !window.isVisible else { return }
+        let old = front
+        window.showHide(true)
+        guard manager.frontWindow === window else { return }
+        window.activate(true)
+        try activate(address, replacing: old, &heap)
+    }
+
+    /// SelectWindow: to the front, and active. Nothing for the front window that is already highlighted.
+    private func select(_ address: UInt32, _ window: Window, _ heap: inout GuestHeap) throws(MacError) {
+        let old = front
+        guard window.isVisible else {
+            // A hidden window is activated where it is; only seen with no window shown.
+            if old == nil { try activate(address, replacing: nil, &heap) }
+            return
+        }
+        if old == address, try record(at: address, heap).isHighlighted { return }
+        window.select()
+        try activate(address, replacing: old == address ? nil : old, &heap)
     }
 
     /// Returns false for a symbol this doesn't serve, a window it didn't make, or a window definition
@@ -148,13 +209,13 @@ final class GuestWindows {
                     frame.returnGPR = window.isTracking(.closeBox, at: point) ? 1 : 0
                 case "DisposeWindow", "CloseWindow":
                     try dispose(a[0], entry, record, freeing: symbol == "DisposeWindow", &heap, &ports)
-                case "ShowWindow":
-                    // ShowWindow doesn't reorder; the front window becomes the active one.
-                    window.showHide(true)
-                    if manager.frontWindow === window { window.activate(true) }
-                case "HideWindow": window.hide()
+                case "ShowWindow": try show(a[0], window, &heap)
+                case "HideWindow":
+                    let wasFront = front == a[0]
+                    window.hide()
+                    if wasFront { try activate(front, replacing: a[0], &heap) }
                 case "ShowHide": window.showHide(a[1] & 0xFF != 0)
-                case "SelectWindow": if window.isVisible { window.select() }
+                case "SelectWindow": try select(a[0], window, &heap)
                 case "SendBehind":
                     // Behind no window is behind them all.
                     if let other = a[1] == 0 ? manager.windows.last : entries[a[1]]?.window { window.sendBehind(other) }
@@ -162,8 +223,9 @@ final class GuestWindows {
                     record.isHighlighted = a[1] & 0xFF != 0
                     try Self.writeFields(record, at: a[0], &heap)
                 case "MoveWindow":
-                    window.move(h: Int16(truncatingIfNeeded: a[1]), v: Int16(truncatingIfNeeded: a[2]),
-                                front: a[3] & 0xFF != 0)
+                    window.move(h: Int16(truncatingIfNeeded: a[1]), v: Int16(truncatingIfNeeded: a[2]))
+                    // With `front` it selects the window too.
+                    if a[3] & 0xFF != 0 { try select(a[0], window, &heap) }
                 case "SizeWindow":
                     window.size(width: Int16(truncatingIfNeeded: a[1]), height: Int16(truncatingIfNeeded: a[2]))
                 case "SetWTitle": window.title = try Self.string(at: a[1], heap)
@@ -375,10 +437,7 @@ final class GuestWindows {
             let other = behind == 0 ? manager.windows.last : entries[behind]?.window
             if let other, other !== window { window.sendBehind(other) }
         }
-        if template.isVisible {
-            window.showHide(true)
-            if manager.frontWindow === window { window.activate(true) }
-        }
+        if template.isVisible { try show(address, window, &heap) }
         return address
     }
 
@@ -387,8 +446,13 @@ final class GuestWindows {
         if entry.isColor {
             heap.disposeHandle(try GuestPortCodec.pixMapHandle(of: address, heap))
         }
+        let wasFront = front == address
         entry.window.dispose()
         entries[address] = nil
+        // No event is left for a window that has gone.
+        if pendingDeactivate == address { pendingDeactivate = nil }
+        if pendingActivate == address { pendingActivate = nil }
+        if wasFront { try activate(front, replacing: nil, &heap) }
         ports.forget(address)
         for handle in [record.port.visibleRegion, record.port.clipRegion, record.structureRegion,
                        record.contentRegion, record.updateRegion, record.titleHandle] {

@@ -2,6 +2,8 @@
 
 A native 32-bit big-endian PowerPC (`ppc32`) High-Level Emulation (HLE) loader and Code Fragment Manager (CFM) runtime written in Swift. `swift-pef` loads Classic Mac OS 9 Preferred Executable Format (`PEF`) binaries and binds their imported Toolbox and Carbon symbols directly to **`PureSwift/Graphite`** on Linux (`powerpc-unknown-linux-gnu`).
 
+<img width="1024" height="768" alt="image" src="https://github.com/user-attachments/assets/899fd3a0-cf96-450c-8fa5-eea5c3d42da7" />
+
 ## Implementation status
 
 PEFKit implements container/section validation and unpacking, all standard relocation opcode

@@ -29,6 +29,12 @@ struct GuestPorts {
                        bounds: GuestQuickDrawGlobals.screenBounds)
     }
 
+    /// A port whose memory is gone; if it was current, there is no current port.
+    mutating func forget(_ address: UInt32) {
+        ports[address] = nil
+        if current == address { current = 0 }
+    }
+
     /// Returns false for a symbol this doesn't serve, and for a call that needs a current port when there
     /// is none. `thePort` is the address of QuickDraw's thePort global, once InitGraf has given it.
     mutating func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,

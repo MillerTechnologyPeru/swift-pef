@@ -112,6 +112,46 @@ import Testing
         #expect(Int32(bitPattern: call("AEGetAttributeDesc", [0x208, 0x65766964, 0x54455854, 0x220], &runtime, memory)) == -1700)
     }
 
+    @Test func anEventsDataIsLaidOutAsMacOSsAndMayBeRewrittenByTheProgram() {
+        var runtime = ToolboxRuntime()
+        let memory = Memory()
+        #expect(call("AECreateDesc", [0x6E756C6C, 0, 0, 0x200], &runtime, memory) == 0)
+        #expect(call("AECreateAppleEvent", [0x636F7265, 0x6372656C, 0x200, 0x1234, 0, 0x208], &runtime, memory) == 0)
+        let handle = memory.word(0x20C)
+        let data = memory.word(handle)
+        // No parameters yet: they start at the data's end. The class and ID are at 50 and 54.
+        let size = call("GetHandleSize", [handle], &runtime, memory)
+        #expect(memory.word(data + 8) == size)
+        #expect(memory.word(data + 16) == 0)
+        #expect(memory.read(data + 50, 8) == Array("corecrel".utf8))
+
+        // The program appends a parameter itself and counts it.
+        #expect(call("SetHandleSize", [handle, size + 16], &runtime, memory) == 0)
+        let moved = memory.word(handle)
+        _ = memory.write(moved + size, Array("key1long".utf8) + [0, 0, 0, 4, 0, 0, 0, 7])
+        _ = memory.write(moved + 16, [0, 0, 0, 1])
+        #expect(call("AEGetParamPtr", [0x208, 0x6B657931, 0x2A2A2A2A, 0x220, 0x230, 4, 0x224], &runtime, memory) == 0)
+        #expect(memory.word(0x230) == 7)
+        // Another parameter keeps the program's.
+        _ = memory.write(0x300, [0, 0, 0, 9])
+        #expect(call("AEPutParamPtr", [0x208, 0x6B657932, 0x6C6F6E67, 0x300, 4], &runtime, memory) == 0)
+        #expect(memory.word(memory.word(handle) + 16) == 2)
+        #expect(call("AEGetParamPtr", [0x208, 0x6B657931, 0x2A2A2A2A, 0x220, 0x230, 4, 0x224], &runtime, memory) == 0)
+        #expect(memory.word(0x230) == 7)
+    }
+
+    @Test func anAttributeOrParameterThatIsNotThereLeavesANullDescriptor() {
+        var runtime = ToolboxRuntime()
+        let memory = Memory()
+        #expect(call("AECreateDesc", [0x6E756C6C, 0, 0, 0x200], &runtime, memory) == 0)
+        #expect(call("AECreateAppleEvent", [0x636F7265, 0x6372656C, 0x200, 0x1234, 0, 0x208], &runtime, memory) == 0)
+        for name in ["AEGetAttributeDesc", "AEGetParamDesc"] {
+            _ = memory.write(0x220, [1, 2, 3, 4, 5, 6, 7, 8])
+            #expect(Int32(bitPattern: call(name, [0x208, 0x6F70746B, 0x6C697374, 0x220], &runtime, memory)) == -1701)
+            #expect(memory.read(0x220, 8) == Array("null".utf8) + [0, 0, 0, 0])
+        }
+    }
+
     @Test func putSizeAndDeleteParameters() {
         var runtime = ToolboxRuntime()
         let memory = Memory()

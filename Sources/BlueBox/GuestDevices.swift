@@ -1,14 +1,14 @@
 import CMORA
 import Graphite
 
-/// The Graphics Device Manager's list, which holds one device: the 1-bit screen, as the main device.
+/// The Graphics Device Manager's list, which holds one device: the 32-bit screen, as the main device.
 struct GuestDevices {
     static let symbols: Set<String> = [
         "GetMainDevice", "GetDeviceList", "GetMaxDevice", "GetNextDevice", "TestDeviceAttribute",
     ]
 
-    /// gdFlags: mainScreen, screenDevice and screenActive. gdDevType, bit 0, is clear: not a color device.
-    private static let flags: UInt16 = 1 << 11 | 1 << 13 | 1 << 15
+    /// gdFlags: gdDevType, bit 0, set for a color device, mainScreen, screenDevice and screenActive.
+    private static let flags: UInt16 = 1 | 1 << 11 | 1 << 13 | 1 << 15
     private static let byteCount = 62
 
     /// The main device's GDHandle, once a program has asked for it.
@@ -44,16 +44,18 @@ struct GuestDevices {
         let bounds = GuestQuickDrawGlobals.screenBounds
         let pixMap = try GuestPortCodec.newPixMap(base: GuestQuickDrawGlobals.screenAddress,
                                                   rowBytes: UInt16(GuestQuickDrawGlobals.screenRowBytes),
-                                                  bounds: bounds, &heap)
+                                                  bounds: bounds,
+                                                  depth: GuestQuickDrawGlobals.screenDepth, &heap)
         let handle = heap.newHandle(size: Int32(Self.byteCount), clear: true)
         guard handle != 0 else { throw .memoryFull }
         var record = [UInt8](repeating: 0, count: Self.byteCount)
         func put(_ value: [UInt8], _ offset: Int) { record.replaceSubrange(offset ..< offset + value.count, with: value) }
-        // gdFlags, gdPMap, gdRect and gdMode (the 1-bit video mode, 128).
+        // gdType (directType, 2), gdFlags, gdPMap, gdRect and gdMode (the 32-bit video mode, 133).
+        put(GuestPortCodec.bytes(UInt16(2)), 4)
         put(GuestPortCodec.bytes(Self.flags), 20)
         put(GuestPortCodec.bytes(pixMap), 22)
         put(GuestPortCodec.bytes(bounds), 34)
-        put(GuestPortCodec.bytes(UInt32(128)), 42)
+        put(GuestPortCodec.bytes(UInt32(133)), 42)
         try heap.memory.write(record, at: GuestPortCodec.long(try heap.memory.read(handle, count: 4), 0))
         device = handle
         return handle

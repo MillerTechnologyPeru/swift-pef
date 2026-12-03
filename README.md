@@ -142,7 +142,10 @@ on PPC32, when the window is closed. None of these calls have been compared with
 
 `ShowWindow`, `SelectWindow`, `HideWindow`, `DisposeWindow` and a new visible window leave activate events
 as Mac OS 9.2.2 did (Graphite's ReferenceTests/Retro68, `ActivateEventCapture.c`): the window going inactive
-first, both before update events. `ShowHide`, `SendBehind` and `HiliteWindow` leave none. Not done: Mac OS
+first, both before update events. `ShowHide`, `SendBehind` and `HiliteWindow` leave none, with one deliberate
+exception: `ShowHide` showing an unhighlighted window with no other shown activates it. BBEdit shows its first
+window so and asks for the event, and is active on Mac OS 9.2.2, though a probe making the same event and
+window calls got none (`LaunchSequenceCapture.c`); why isn't known. Not done: Mac OS
 also highlighted, with no event, a window shown before the program's first event call.
 
 BBEdit Lite 6.1 starts: it reaches its event loop, handles the launch event, opens its untitled window and
@@ -153,10 +156,8 @@ object specifiers and Apple events keep their data in Mac OS 9.2.2's layout, whi
 itself to send itself a new-document event.
 
 That window shows its frame, title, scroll bars and grow box, and little inside: a few rules and a title
-line, with `PlotIconID` accepted without drawing, so no icons. It draws dim, as an inactive window: BBEdit
-shows it unhighlighted with `ShowHide`, for which Mac OS 9.2.2 sent no activate event in a probe. BBEdit
-does look active there, and asks for an activate event straight after; why it gets one isn't known. No
-mouse or keys reach it, so it can't be typed into.
+line, with `PlotIconID` accepted without drawing, so no icons. It draws as the active window, through
+the `ShowHide` exception above. No mouse or keys reach it, so it can't be typed into.
 
 Scroll bars are the only controls served. Each is a record in guest memory laid out as Mac OS 9.2.2's, in its
 window's control list, and the value and range calls change it as they did there. There is no tracking or

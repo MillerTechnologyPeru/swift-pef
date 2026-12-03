@@ -124,9 +124,25 @@ struct NativeToolbox {
         return imported.symbol == "qd" ? GuestQuickDrawGlobals.address : NativeToolboxMemory.unresolvedDataAddress
     }
 
+    /// Maps the low-memory globals. False if the kernel doesn't allow a mapping at address zero.
+    static func mapLowMemory() -> Bool {
+        guard mora_low_memory_map() != 0 else { return false }
+        updateLowMemory()
+        return true
+    }
+
+    private static func updateLowMemory() {
+        mora_low_memory_set_time(MacDate.now.classicSeconds)
+    }
+
+    /// Called with the ticks a WaitNextEvent with nothing to report may sleep.
+    mutating func onIdle(_ idle: @escaping (UInt32) -> Void) { runtime.idle = idle }
+
     mutating func dispatch(_ imported: GuestImport, frame: inout MORAInvocationFrame, memory: NativeGuestMemory) -> Bool {
-        runtime.dispatch(imported, frame: &frame,
-                         readGuest: { memory.read(at: $0, count: $1) },
-                         writeGuest: { memory.write(at: $0, bytes: $1) })
+        // Programs read Time directly, so it is as current as their last Toolbox call.
+        Self.updateLowMemory()
+        return runtime.dispatch(imported, frame: &frame,
+                                readGuest: { memory.read(at: $0, count: $1) },
+                                writeGuest: { memory.write(at: $0, bytes: $1) })
     }
 }

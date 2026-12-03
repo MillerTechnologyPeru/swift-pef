@@ -12,7 +12,7 @@ cmake --build build
 Run `build/HelloWorld.bin` on PPC32 Linux, inside a Wayland or X11 session:
 
 ```bash
-bluebox --window --fullscreen build/HelloWorld.bin
+bluebox --window build/HelloWorld.bin
 ```
 
 Elsewhere BlueBox interprets it, which is too slow to finish the countdown within an instruction limit,

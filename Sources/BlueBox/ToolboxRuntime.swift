@@ -85,6 +85,8 @@ struct ToolboxRuntime {
 
     /// The screen's pixels, which the guest's ports draw into.
     var screen: PixelBuffer? { quickDraw.mainDevice?.pixels }
+    /// The frontmost shown window's content box on the screen and its title, if there is one.
+    var shownWindow: (content: Rect, title: [UInt8])? { windows?.shownWindow }
 
     /// Supplied screen memory must outlive this runtime and its QuickDraw objects.
     init(screenPixels: UnsafeMutableRawPointer? = nil,
@@ -111,8 +113,11 @@ struct ToolboxRuntime {
         let bounds = GuestQuickDrawGlobals.screenBounds
         let pixels = screenPixels.map {
             PixelBuffer(wrapping: $0, rowBytes: GuestQuickDrawGlobals.screenRowBytes,
-                        bounds: bounds, format: .indexed(depth: 1))
-        } ?? PixelBuffer(bounds: bounds, format: .indexed(depth: 1))
+                        bounds: bounds, format: .argb32)
+        } ?? PixelBuffer(bounds: bounds, format: .argb32)
+        // Mac OS leaves the byte before a 32-bit pixel's red zero. The screen starts white.
+        pixels.alphaByte = 0
+        pixels.fill(bounds, with: pixels.value(for: .white))
         quickDraw = QuickDraw(screens: [GraphicsDevice(bounds: bounds, pixels: pixels, isScreen: true)])
     }
 

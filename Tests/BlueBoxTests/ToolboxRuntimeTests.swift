@@ -90,7 +90,7 @@ import Testing
         #expect(address == pointer - 126)
         #expect(bytes.count == 130)
         #expect(Array(bytes[0..<4]) == [0, 0, 0, 1]) // randSeed
-        #expect(Array(bytes[4..<10]) == [0x30, 0, 0, 0, 0, 80]) // screenBits address and rowBytes
+        #expect(Array(bytes[4..<10]) == [0x30, 0, 0, 0, 0x0A, 0]) // screenBits address and rowBytes
         #expect(Array(bytes[10..<18]) == [0, 0, 0, 0, 1, 0xE0, 2, 0x80]) // 640 x 480
         #expect(Array(bytes[110..<118]) == Array(repeating: 255, count: 8)) // black
         #expect(Array(bytes[118..<130]) == Array(repeating: 0, count: 12)) // white, nil thePort
@@ -118,9 +118,10 @@ import Testing
         try memory.commit(at: GuestQuickDrawGlobals.screenAddress, byteCount: GuestQuickDrawGlobals.screenByteCount)
         let runtime = ToolboxRuntime(screenPixels: memory.hostPointer(for: GuestQuickDrawGlobals.screenAddress))
         let screen = try #require(runtime.quickDraw.mainDevice)
-        memory.writeBigEndian(UInt8(0x80), at: GuestQuickDrawGlobals.screenAddress)
-        #expect(screen.pixels.value(column: 0, row: 0) == 1)
-        #expect(screen.pixels.value(column: 1, row: 0) == 0)
+        // The screen starts white, and a pixel is a zero byte, red, green and blue.
+        #expect(screen.pixels.value(column: 1, row: 0) == 0x00FF_FFFF)
+        memory.writeBigEndian(UInt32(0x0012_3456), at: GuestQuickDrawGlobals.screenAddress)
+        #expect(screen.pixels.value(column: 0, row: 0) == 0x0012_3456)
         #expect(screen.pixels.baseAddress == memory.hostPointer(for: GuestQuickDrawGlobals.screenAddress))
     }
 
@@ -225,7 +226,7 @@ import Testing
             bytes.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
         }
         #expect(word(at: 2) == GuestQuickDrawGlobals.screenAddress)
-        #expect(Array(bytes[6..<8]) == [0, 80])
+        #expect(Array(bytes[6..<8]) == [0x0A, 0])
         #expect(Array(bytes[16..<24]) == [0, 0, 0, 0, 1, 0xE0, 2, 0x80])
         #expect(word(at: 24) == GuestWindowManager.visibleHandle)
         #expect(word(at: 28) == GuestWindowManager.clipHandle)
@@ -277,19 +278,22 @@ import Testing
         #expect(runtime.handledImportCount == 1)
     }
 
+    private var black: UInt32 { 0 }
+    private var white: UInt32 { 0x00FF_FFFF }
+
     @Test func drawsEmptyMenuBarWithoutChangingDesktopOrCurrentPort() throws {
         var runtime = ToolboxRuntime()
         var frame = MORAInvocationFrame()
         #expect(runtime.dispatch(symbol("InitWindows"), frame: &frame, writeGuest: { _, _ in true }))
         let screen = try #require(runtime.quickDraw.mainDevice)
-        screen.pixels.fill(screen.bounds, with: 1)
+        screen.pixels.fill(screen.bounds, with: black)
         runtime.quickDraw.currentPort = runtime.windowManagerPort
         let previousPort = runtime.quickDraw.currentPort
         #expect(runtime.dispatch(symbol("InitMenus"), frame: &frame))
-        #expect(screen.pixels.value(column: 10, row: 0) == 0)
-        #expect(screen.pixels.value(column: 10, row: 18) == 0)
-        #expect(screen.pixels.value(column: 10, row: 19) == 1)
-        #expect(screen.pixels.value(column: 10, row: 20) == 1)
+        #expect(screen.pixels.value(column: 10, row: 0) == white)
+        #expect(screen.pixels.value(column: 10, row: 18) == white)
+        #expect(screen.pixels.value(column: 10, row: 19) == black)
+        #expect(screen.pixels.value(column: 10, row: 20) == black)
         #expect(runtime.quickDraw.currentPort === previousPort)
         #expect(runtime.menuManager?.menuIDs.isEmpty == true)
         let manager = try #require(runtime.menuManager)
@@ -305,12 +309,12 @@ import Testing
         #expect(runtime.dispatch(symbol("InitWindows"), frame: &frame, writeGuest: { _, _ in true }))
         #expect(runtime.dispatch(symbol("InitMenus"), frame: &frame))
         let screen = try #require(runtime.quickDraw.mainDevice)
-        screen.pixels.fill(screen.bounds, with: 1)
+        screen.pixels.fill(screen.bounds, with: black)
         #expect(runtime.dispatch(symbol("ClearMenuBar"), frame: &frame))
-        #expect(screen.pixels.value(column: 10, row: 0) == 1)
+        #expect(screen.pixels.value(column: 10, row: 0) == black)
         #expect(runtime.dispatch(symbol("DrawMenuBar"), frame: &frame))
-        #expect(screen.pixels.value(column: 10, row: 0) == 0)
-        #expect(screen.pixels.value(column: 10, row: 19) == 1)
+        #expect(screen.pixels.value(column: 10, row: 0) == white)
+        #expect(screen.pixels.value(column: 10, row: 19) == black)
     }
 
     @Test func menuCallsRequireTheirManagerAndRemainPerRuntime() {

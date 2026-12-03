@@ -1,11 +1,33 @@
 #if os(Linux)
 import Foundation
 import Glibc
+import Graphite
 
-/// Shows the guest's 1-bit screen in a desktop window while it runs, through SDL2 loaded at run time, so
-/// BlueBox neither needs SDL to build nor to run without a window. The window's mouse and keyboard don't
-/// reach the guest yet; closing it is noticed.
+/// Shows the guest in a desktop window while it runs, through SDL2 loaded at run time, so BlueBox neither
+/// needs SDL to build nor to run without a window. The window is the program's frontmost window: its
+/// content at its own size under its title, with the desktop's own frame around it, and none until the
+/// program shows one. Asked to by the environment, it is the whole of the guest's screen, its desktop,
+/// instead. On a Wayland session it is a Wayland window, not an X one. Its mouse and keyboard don't reach the guest yet; closing it is
+/// noticed.
 final class GuestScreenWindow {
+    /// What the window shows, which `BLUEBOX_DESKTOP` chooses.
+    enum Presentation: Equatable {
+        /// The program's frontmost window: the variable unset, empty or 0.
+        case application
+        /// The guest's whole screen at its own size.
+        case desktop
+        /// The guest's screen scaled to fill the display, keeping its shape: the variable `fullscreen`.
+        case fullScreenDesktop
+
+        init(environment value: String?) {
+            self = switch value {
+            case nil, "", "0": .application
+            case "fullscreen": .fullScreenDesktop
+            default: .desktop
+            }
+        }
+    }
+
     private typealias Init = @convention(c) (UInt32) -> Int32
     private typealias CreateWindow = @convention(c) (UnsafePointer<CChar>, Int32, Int32, Int32, Int32, UInt32)
         -> OpaquePointer?
@@ -18,6 +40,9 @@ final class GuestScreenWindow {
     private typealias SetLogicalSize = @convention(c) (OpaquePointer, Int32, Int32) -> Int32
     private typealias PollEvent = @convention(c) (UnsafeMutableRawPointer) -> Int32
     private typealias Quit = @convention(c) () -> Void
+    private typealias SetWindowSize = @convention(c) (OpaquePointer, Int32, Int32) -> Void
+    private typealias SetWindowTitle = @convention(c) (OpaquePointer, UnsafePointer<CChar>) -> Void
+    private typealias ShowWindow = @convention(c) (OpaquePointer) -> Void
     private typealias GetError = @convention(c) () -> UnsafePointer<CChar>
 
     private let library: UnsafeMutableRawPointer
@@ -29,24 +54,28 @@ final class GuestScreenWindow {
     private let clear: Clear
     private let pollEvent: PollEvent
     private let quit: Quit
+    private let window: OpaquePointer
+    private let setLogicalSize: SetLogicalSize
+    private let setWindowSize: SetWindowSize
+    private let setWindowTitle: SetWindowTitle
+    private let showWindow: ShowWindow
+    private let presentation: Presentation
+    /// The part of the screen the window shows, as SDL_Rect has it (x, y, w, h), and its title.
+    private var source: [Int32] = []
+    private var title: [UInt8]?
 
     private let screen: UnsafeRawPointer
     private let width = Int(GuestQuickDrawGlobals.screenBounds.width)
     private let height = Int(GuestQuickDrawGlobals.screenBounds.height)
     private let rowBytes = GuestQuickDrawGlobals.screenRowBytes
     private var shown: [UInt8] = []
-    private var pixels: [UInt32]
-    /// The eight pixels each screen byte stands for; a set bit is black.
-    private let expanded: [UInt32] = (0 ..< 256).flatMap { byte in
-        (0 ..< 8).map { byte & (0x80 >> $0) != 0 ? 0xFF00_0000 : 0xFFFF_FFFF }
-    }
     private var nextFrame = ContinuousClock.now
     /// Whether the user has asked to close the window.
     private(set) var isClosed = false
 
-    /// `screen` must stay mapped for as long as the window lives. A full-screen window scales the guest's
-    /// screen to fit, keeping its shape.
-    init(screen: UnsafeRawPointer, title: String, fullScreen: Bool) throws {
+    /// `screen` must stay mapped for as long as the window lives. A window for the program's own stays
+    /// hidden until `refresh` is given one of them, and `title` is only its name until then.
+    init(screen: UnsafeRawPointer, title: String, presentation: Presentation) throws {
         guard let library = dlopen("libSDL2-2.0.so.0", RTLD_NOW) else {
             throw BlueBoxError.invalidArguments("--window needs SDL2 (libSDL2-2.0.so.0)")
         }
@@ -56,6 +85,8 @@ final class GuestScreenWindow {
             }
             return unsafeBitCast(address, to: type)
         }
+        // SDL 2 takes X, through Xwayland, over Wayland when a session has both.
+        if getenv("WAYLAND_DISPLAY") != nil { setenv("SDL_VIDEODRIVER", "wayland", 0) }
         let initialize = try symbol("SDL_Init", as: Init.self)
         let createWindow = try symbol("SDL_CreateWindow", as: CreateWindow.self)
         let createRenderer = try symbol("SDL_CreateRenderer", as: CreateRenderer.self)
@@ -65,18 +96,28 @@ final class GuestScreenWindow {
         copy = try symbol("SDL_RenderCopy", as: Copy.self)
         present = try symbol("SDL_RenderPresent", as: Present.self)
         clear = try symbol("SDL_RenderClear", as: Clear.self)
-        let setLogicalSize = try symbol("SDL_RenderSetLogicalSize", as: SetLogicalSize.self)
+        setLogicalSize = try symbol("SDL_RenderSetLogicalSize", as: SetLogicalSize.self)
+        setWindowSize = try symbol("SDL_SetWindowSize", as: SetWindowSize.self)
+        setWindowTitle = try symbol("SDL_SetWindowTitle", as: SetWindowTitle.self)
+        showWindow = try symbol("SDL_ShowWindow", as: ShowWindow.self)
         pollEvent = try symbol("SDL_PollEvent", as: PollEvent.self)
         quit = try symbol("SDL_Quit", as: Quit.self)
 
         let video: UInt32 = 0x20, centered: Int32 = 0x2FFF_0000, software: UInt32 = 1
-        let argb8888: UInt32 = 0x1636_2004, streaming: Int32 = 1
-        // SDL_WINDOW_FULLSCREEN_DESKTOP: the whole screen at its own resolution.
-        let flags: UInt32 = fullScreen ? 0x1001 : 0
+        // SDL_PIXELFORMAT_RGB888: a host word of an unused byte, red, green and blue, which on this big-endian
+        // host is the guest's own pixel.
+        let rgb888: UInt32 = 0x1616_1804, streaming: Int32 = 1
+        // SDL_WINDOW_HIDDEN, or SDL_WINDOW_FULLSCREEN_DESKTOP: the whole display at its own resolution.
+        // The renderer is made now either way, before low memory is mapped.
+        let flags: UInt32 = switch presentation {
+        case .application: 0x8
+        case .desktop: 0
+        case .fullScreenDesktop: 0x1001
+        }
         guard initialize(video) == 0,
               let window = createWindow(title, centered, centered, Int32(width), Int32(height), flags),
               let renderer = createRenderer(window, -1, software),
-              let texture = createTexture(renderer, argb8888, streaming, Int32(width), Int32(height)) else {
+              let texture = createTexture(renderer, rgb888, streaming, Int32(width), Int32(height)) else {
             throw BlueBoxError.invalidArguments("--window could not open a window: \(String(cString: getError()))")
         }
         _ = setLogicalSize(renderer, Int32(width), Int32(height))
@@ -84,12 +125,14 @@ final class GuestScreenWindow {
         self.renderer = renderer
         self.texture = texture
         self.screen = screen
-        pixels = [UInt32](repeating: 0, count: width * height)
+        self.window = window
+        self.presentation = presentation
     }
 
     /// Handles the window's events and shows the screen if it has changed, at most 30 times a second
-    /// unless `force` is set. The program calls this between the guest's Toolbox calls.
-    func refresh(force: Bool = false) {
+    /// unless `force` is set. The program calls this between the guest's Toolbox calls. `front` is the
+    /// program's frontmost window.
+    func refresh(front: (content: Rect, title: [UInt8])?, force: Bool = false) {
         guard force || ContinuousClock.now >= nextFrame else { return }
         // Counted from when this finishes, so a slow frame can't make every call draw one.
         defer { nextFrame = ContinuousClock.now + .milliseconds(33) }
@@ -100,28 +143,45 @@ final class GuestScreenWindow {
                 if $0.load(as: UInt32.self) == 0x100 { isClosed = true }
             }
         }
+        var force = force
+        if presentation == .application, let front, follow(front) { force = true }
         let count = rowBytes * height
         if !force, shown.count == count, shown.withUnsafeBytes({ memcmp($0.baseAddress!, screen, count) }) == 0 {
             return
         }
         shown = [UInt8](UnsafeRawBufferPointer(start: screen, count: count))
-        // Eight pixels at a time: pixel by pixel took most of a second a frame in a debug build on a G4.
-        // The screen is a whole number of bytes wide.
-        pixels.withUnsafeMutableBufferPointer { output in
-            expanded.withUnsafeBufferPointer { table in
-                shown.withUnsafeBufferPointer { input in
-                    var index = 0
-                    while index < input.count {
-                        memcpy(output.baseAddress! + index * 8, table.baseAddress! + Int(input[index]) * 8, 32)
-                        index += 1
-                    }
-                }
-            }
-        }
-        pixels.withUnsafeBytes { _ = updateTexture(texture, nil, $0.baseAddress!, Int32(width * 4)) }
+        _ = shown.withUnsafeBytes { updateTexture(texture, nil, $0.baseAddress!, Int32(rowBytes)) }
         _ = clear(renderer)
-        _ = copy(renderer, texture, nil, nil)
+        if source.isEmpty {
+            _ = copy(renderer, texture, nil, nil)
+        } else {
+            _ = source.withUnsafeBytes { copy(renderer, texture, $0.baseAddress, nil) }
+        }
         present(renderer)
+    }
+
+    /// Makes the window the program's: its size, title and place on the guest's screen, as far as the
+    /// window is on it. Returns whether the part of the screen shown changed.
+    private func follow(_ front: (content: Rect, title: [UInt8])) -> Bool {
+        let content = front.content
+        let left = max(0, Int32(content.left)), top = max(0, Int32(content.top))
+        let right = min(Int32(width), Int32(content.right)), bottom = min(Int32(height), Int32(content.bottom))
+        guard right > left, bottom > top else { return false }
+        if front.title != title {
+            title = front.title
+            let text = String(bytes: front.title, encoding: .macOSRoman) ?? ""
+            text.withCString { setWindowTitle(window, $0) }
+        }
+        let area = [left, top, right - left, bottom - top]
+        guard area != source else { return false }
+        let isFirst = source.isEmpty
+        if isFirst || area[2] != source[2] || area[3] != source[3] {
+            setWindowSize(window, area[2], area[3])
+            _ = setLogicalSize(renderer, area[2], area[3])
+        }
+        if isFirst { showWindow(window) }
+        source = area
+        return true
     }
 
     deinit {

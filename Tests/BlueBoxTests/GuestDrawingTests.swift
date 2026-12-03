@@ -34,7 +34,7 @@ import Testing
                 Int16(bitPattern: UInt16(bytes[$0]) << 8 | UInt16(bytes[$0 + 1]))
             }
         }
-        func isBlack(_ h: Int16, _ v: Int16) -> Bool { runtime.screen?.value(at: Point(v: v, h: h)) == 1 }
+        func isBlack(_ h: Int16, _ v: Int16) -> Bool { runtime.screen?.color(at: Point(v: v, h: h)) == .black }
 
         let rect: UInt32 = 0x300, text: UInt32 = 0x320, point: UInt32 = 0x340, port: UInt32 = 0x1000
 

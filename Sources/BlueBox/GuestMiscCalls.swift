@@ -22,7 +22,7 @@ enum GuestMiscCalls {
             switch symbol {
             case "GetLabel":
                 // GetLabel(labelNumber, labelColor, labelString): the Finder's labels, by the names Mac OS 9
-                // starts with. Their colors can't show on a 1-bit screen, so each is black.
+                // starts with. Their colors aren't kept, so each is black.
                 let number = Int(reference)
                 guard (1 ... 7).contains(number) else {
                     frame.returnGPR = UInt32(bitPattern: MacError.parameter.code)

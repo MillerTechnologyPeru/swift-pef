@@ -52,14 +52,16 @@ struct GuestPorts {
 
     /// Draws with the current port, then writes back what drawing changed (the pen's location). The port is
     /// read from its record each time, regions included, since the window calls and the program both
-    /// change them. Its pixels are the screen's or other 1-bit memory's. Returns false when there is no
+    /// change them. Its pixels are the screen's, or other 1-bit or 32-bit memory's. Returns false when there is no
     /// current port or its pixels can't be drawn into.
     mutating func draw(on screen: PixelBuffer, heap: inout GuestHeap,
                        _ body: (Port) -> Void) throws(MacError) -> Bool {
         guard current != 0 else { return false }
         var record = try record(at: current, heap)
         guard let bitmap = try GuestBitmap(base: record.baseAddress, rowBytes: record.rowBytes,
-                                           bounds: record.bounds, screen: screen, heap) else { return false }
+                                           bounds: record.bounds,
+                                           depth: try GuestPortCodec.depth(of: current, heap),
+                                           screen: screen, heap) else { return false }
         let port = try mirror(current, record, heap)
         port.pixels = bitmap.pixels
         port.apply(record)

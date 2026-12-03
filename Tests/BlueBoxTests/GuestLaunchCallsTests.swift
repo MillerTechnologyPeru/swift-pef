@@ -70,7 +70,8 @@ import Testing
         #expect(device != 0 && guest.call("GetDeviceList") == device)
         #expect(guest.call("GetNextDevice", [device]) == 0)
         #expect(guest.call("TestDeviceAttribute", [device, 11]) == 1)
-        #expect(guest.call("TestDeviceAttribute", [device, 0]) == 0)
+        // gdDevType: a color device.
+        #expect(guest.call("TestDeviceAttribute", [device, 0]) == 1)
     }
 
     @Test func anEventSentToTheProgramItselfRunsItsHandler() {

@@ -39,7 +39,7 @@ import Testing
         func put(_ string: String, at address: UInt32) {
             _ = write(address, [UInt8(string.utf8.count)] + string.utf8)
         }
-        func isBlack(_ h: Int16, _ v: Int16) -> Bool { runtime.screen?.value(at: Point(v: v, h: h)) == 1 }
+        func isBlack(_ h: Int16, _ v: Int16) -> Bool { runtime.screen?.color(at: Point(v: v, h: h)) == .black }
 
         let bounds: UInt32 = 0x300, name: UInt32 = 0x310, rect: UInt32 = 0x350, out: UInt32 = 0x360
         let event: UInt32 = 0x380, thePort: UInt32 = 0x2000
@@ -80,6 +80,8 @@ import Testing
         #expect(guest.call("NewGWorld", [guest.out, 0, guest.bounds, 0, 0, 0]) == 0)
         let world = guest.long(guest.out)
         guest.call("SetGWorld", [world, 0])
+        // A new 32-bit world is black until it is erased.
+        guest.call("EraseRect", [guest.bounds])
         guest.put([5, 5, 15, 15], at: guest.rect)
         guest.call("PaintRect", [guest.rect])
         #expect(!guest.isBlack(65, 65))
@@ -90,11 +92,16 @@ import Testing
         #expect(guest.isBlack(65, 65) && guest.isBlack(74, 74) && !guest.isBlack(75, 75))
     }
 
-    @Test func offscreenWorldsAreOneBitOnly() {
+    @Test func offscreenWorldsAreOneBitOrThirtyTwo() {
         let guest = Guest()
         guest.start()
         guest.put([0, 0, 10, 10], at: guest.bounds)
         #expect(Int16(truncatingIfNeeded: guest.call("NewGWorld", [guest.out, 8, guest.bounds, 0, 0, 0])) == -157)
+        for depth: UInt32 in [1, 32] {
+            #expect(guest.call("NewGWorld", [guest.out, depth, guest.bounds, 0, 0, 0]) == 0)
+            let pixMap = guest.long(guest.call("GetGWorldPixMap", [guest.long(guest.out)]))
+            #expect(guest.words(pixMap + 32, 1) == [Int16(depth)])
+        }
     }
 
     @Test func anUncoveredWindowGetsAnUpdateEvent() {

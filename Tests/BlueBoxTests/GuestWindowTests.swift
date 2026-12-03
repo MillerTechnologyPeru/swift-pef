@@ -78,7 +78,7 @@ import Testing
         #expect(first == guest.storage)
         var record = try guest.record(first)
         #expect(record.kind == 8 && !record.isVisible && !record.isHighlighted && record.hasGoAway)
-        #expect(record.port.rowBytes == 80 && record.port.text.font == 1)
+        #expect(record.port.rowBytes == 2560 && record.port.text.font == 1)
         #expect(record.port.bounds == Rect(top: -60, left: -40, bottom: 420, right: 600))
         #expect(record.port.portRect == Rect(top: 0, left: 0, bottom: 100, right: 200))
         #expect(guest.box(record.structureRegion) == [0, 0, 0, 0])

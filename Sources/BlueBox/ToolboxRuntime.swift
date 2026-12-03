@@ -23,6 +23,8 @@ struct ToolboxRuntime {
     private(set) var guestMemoryFault: ToolboxMemoryFault?
     private(set) var globalsAddress: UInt32?
     private(set) var ports = GuestPorts()
+    /// The guest's windows, once InitWindows has run.
+    private var windows: GuestWindows?
     private(set) var fonts: FontRegistry?
     private(set) var windowManagerPort: Port?
     private(set) var menuManager: HeadlessMenuManager?
@@ -118,6 +120,12 @@ struct ToolboxRuntime {
             return true
         }
         if GuestRegionManager.dispatch(symbol.symbol, frame: &frame, heap: &heap, port: quickDraw.currentPort) {
+            handledImportCount += 1
+            return true
+        }
+        if let windows, GuestWindows.symbols.contains(symbol.symbol),
+           windows.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, fonts: initializeFonts()) {
+            quickDraw.currentPort = ports.currentPort
             handledImportCount += 1
             return true
         }
@@ -695,6 +703,7 @@ struct ToolboxRuntime {
                 let port = Port(pixels: screen.pixels)
                 port.device = screen
                 windowManagerPort = port
+                windows = GuestWindows(quickDraw: quickDraw)
             }
         case "GetWMgrPort":
             guard windowManagerPort != nil, let writeGuest else { return false }
@@ -705,9 +714,6 @@ struct ToolboxRuntime {
                 guestMemoryFault = ToolboxMemoryFault(address: address, write: true)
                 return false
             }
-        case "FrontWindow":
-            guard windowManagerPort != nil else { return false }
-            frame.returnGPR = 0 // The supported initial state has no application windows.
         case "InitFonts":
             _ = initializeFonts()
         case "GetSysFont":

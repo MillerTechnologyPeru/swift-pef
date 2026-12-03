@@ -3,8 +3,8 @@ import Foundation
 import Glibc
 
 /// Shows the guest's 1-bit screen in a desktop window while it runs, through SDL2 loaded at run time, so
-/// BlueBox neither needs SDL to build nor to run without a window. It only shows: the window's mouse and
-/// keyboard don't reach the guest yet.
+/// BlueBox neither needs SDL to build nor to run without a window. The window's mouse and keyboard don't
+/// reach the guest yet; closing it is noticed.
 final class GuestScreenWindow {
     private typealias Init = @convention(c) (UInt32) -> Int32
     private typealias CreateWindow = @convention(c) (UnsafePointer<CChar>, Int32, Int32, Int32, Int32, UInt32)
@@ -41,6 +41,8 @@ final class GuestScreenWindow {
         (0 ..< 8).map { byte & (0x80 >> $0) != 0 ? 0xFF00_0000 : 0xFFFF_FFFF }
     }
     private var nextFrame = ContinuousClock.now
+    /// Whether the user has asked to close the window.
+    private(set) var isClosed = false
 
     /// `screen` must stay mapped for as long as the window lives. A full-screen window scales the guest's
     /// screen to fit, keeping its shape.
@@ -91,9 +93,13 @@ final class GuestScreenWindow {
         guard force || ContinuousClock.now >= nextFrame else { return }
         // Counted from when this finishes, so a slow frame can't make every call draw one.
         defer { nextFrame = ContinuousClock.now + .milliseconds(33) }
-        // SDL_Event is at most 56 bytes; the events are only drained.
+        // SDL_Event is at most 56 bytes and starts with its type; only SDL_QUIT (0x100) is acted on.
         var event = [UInt64](repeating: 0, count: 8)
-        event.withUnsafeMutableBytes { while pollEvent($0.baseAddress!) != 0 {} }
+        event.withUnsafeMutableBytes {
+            while pollEvent($0.baseAddress!) != 0 {
+                if $0.load(as: UInt32.self) == 0x100 { isClosed = true }
+            }
+        }
         let count = rowBytes * height
         if !force, shown.count == count, shown.withUnsafeBytes({ memcmp($0.baseAddress!, screen, count) }) == 0 {
             return

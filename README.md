@@ -80,7 +80,7 @@ and data access use guest heap handles; event creation and attribute/parameter r
 and the installed refcon, sharing the caller's execution budget. A synthetic PEF exercises this
 path and a Toolbox call from inside the handler. Unfactored lists support creation, insertion,
 replacement, counting, copied item lookup, and deletion through Graphite. Empty record creation
-is also supported. Factored arrays, keyed record/parameter mutation, sending, sleeping
+is also supported. Factored arrays, keyed record mutation, sending to other programs, sleeping
 event waits, and host input remain pending; `evnt` stays unadvertised.
 `NewRoutineDescriptor`, `DisposeRoutineDescriptor`, and `GetCurrentISA` support prepared
 PowerPC callbacks. Callback invocation decodes version-seven, single-record descriptors as
@@ -134,6 +134,14 @@ update events and null events, and a `WaitNextEvent` with nothing to report slee
 `SecondsToDate`, `FSWrite`, `FlushVol` and `GetVRefNum` are served; `OpenDeskAcc` opens nothing.
 BigClock draws its clock and date and then waits: with no input, it ends at the instruction limit or,
 on PPC32, when the window is closed. None of these calls have been compared with Mac OS 9.2.2.
+
+BBEdit Lite 6.1 starts: it reaches its event loop and handles the launch event. Weak imports are absent
+except `ObjectSupportLib` and `ThreadsLib`, which every Mac OS 9 has. For it BlueBox also serves the desk
+scrap, the volume queue, the main graphics device, menus from resources, `AESend` to the program itself, and
+a stand-in window definition procedure. It does not show a document yet: to make its untitled window BBEdit
+writes into an Apple event's data handle in Mac OS's own layout, which BlueBox's descriptors don't have, so
+the event fails and BBEdit asks for an error dialog (`GetNewDialog`), where the run stops. None of these
+calls have been compared with Mac OS 9.2.2.
 
 Programs may read the low-memory `Time` global at `0x20C` directly (Retro68's `GetDateTime` does),
 brought up to date at each Toolbox call. On PPC32 Linux that needs `vm.mmap_min_addr=0`; without it

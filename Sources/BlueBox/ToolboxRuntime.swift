@@ -25,7 +25,9 @@ struct ToolboxRuntime {
     private(set) var ports = GuestPorts()
     /// The guest's windows, once InitWindows has run.
     private var windows: GuestWindows?
+    private var controls = GuestControls()
     private var currentA5: UInt32?
+    private var grayRegion: UInt32?
     private(set) var fonts: FontRegistry?
     private(set) var windowManagerPort: Port?
     private(set) var menuManager: HeadlessMenuManager?
@@ -148,6 +150,20 @@ struct ToolboxRuntime {
         if GuestRegionManager.dispatch(symbol.symbol, frame: &frame, heap: &heap, port: quickDraw.currentPort) {
             handledImportCount += 1
             return true
+        }
+        if let windows, GuestControls.symbols.contains(symbol.symbol) {
+            guard controls.dispatch(symbol.symbol, frame: &frame, heap: &heap, isWindow: windows.contains,
+                                    resources: resourceChain) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        // A window's controls go with it.
+        if let windows, symbol.symbol == "DisposeWindow" || symbol.symbol == "CloseWindow" {
+            let window = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            if windows.contains(window) {
+                heap.memory.clearFault()
+                do throws(MacError) { try controls.killControls(of: window, &heap) } catch { heap.keepMemoryFault() }
+            }
         }
         if let windows, GuestWindows.symbols.contains(symbol.symbol),
            windows.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, fonts: initializeFonts(),
@@ -304,7 +320,7 @@ struct ToolboxRuntime {
         case "DisposeRoutineDescriptor":
             let pointer = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
             if routineDescriptors.remove(pointer) != nil { heap.disposePointer(pointer) }
-        case "AECreateDesc", "AEDuplicateDesc", "AEDisposeDesc", "AEGetDescData", "AEGetDescDataSize",
+        case "AECoerceDesc", "AECoercePtr", "AECreateDesc", "AEDuplicateDesc", "AEDisposeDesc", "AEGetDescData", "AEGetDescDataSize",
              "AECreateList", "AECountItems", "AEPutDesc", "AEPutPtr", "AEGetNthDesc", "AEDeleteItem",
              "AEGetAttributeDesc", "AEGetParamDesc", "AEGetAttributePtr", "AEGetParamPtr", "AECreateAppleEvent", "AEProcessAppleEvent", "AESend",
              "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam", "AEPutAttributeDesc",
@@ -715,6 +731,23 @@ struct ToolboxRuntime {
             } catch {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             }
+        case "GetGrayRgn", "LMGetGrayRgn":
+            // The desktop: the screen below the menu bar. Its corners aren't rounded here.
+            guard let readGuest, let writeGuest else { return false }
+            if grayRegion == nil {
+                var made: UInt32 = 0
+                withGuestMemory(read: readGuest, write: writeGuest) { runtime in
+                    let handle = runtime.heap.newHandle(size: 10, clear: false)
+                    var desktop = GuestQuickDrawGlobals.screenBounds
+                    desktop.top = 20
+                    guard handle != 0,
+                          (try? GuestRegionManager.store(Region(rect: desktop), in: handle, &runtime.heap)) != nil else { return }
+                    made = handle
+                }
+                guard made != 0 else { return false }
+                grayRegion = made
+            }
+            frame.returnGPR = grayRegion ?? 0
         case "HGetState":
             let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
             frame.returnGPR = UInt32(heap.state(handle))
@@ -1414,6 +1447,23 @@ extension ToolboxRuntime {
             let bytes = a[2] == 0 || type == DescriptorType.null ? []
                 : try Coding.read(a[1], count: Int(a[2]), using: read)
             try appleEventDescriptors.store(Descriptor(type: type, bytes: bytes), at: a[3], heap: &heap, write: write)
+        case "AECoerceDesc", "AECoercePtr":
+            // AECoerceDesc(theAEDesc, toType, result) and AECoercePtr(typeCode, dataPtr, dataSize, toType, result).
+            // A failed coercion leaves a null descriptor.
+            let isPointer = name == "AECoercePtr"
+            let result = a[isPointer ? 4 : 2]
+            let source: Descriptor
+            if isPointer {
+                guard Int32(bitPattern: a[2]) >= 0 else { throw MacError.parameter }
+                source = Descriptor(type: FourCharCode(a[0]),
+                                    bytes: a[2] == 0 ? [] : try Coding.read(a[1], count: Int(a[2]), using: read))
+            } else {
+                source = try appleEventDescriptors.load(at: a[0], heap: &heap, read: read)
+            }
+            // The source may be the result too, so it was read first.
+            try Coding.write(result, bytes: Coding.word(DescriptorType.null.rawValue) + Coding.word(0), using: write)
+            let coerced = try appleEventHandlers.coerce(source.fromBigEndian(), to: FourCharCode(a[isPointer ? 3 : 1]))
+            try appleEventDescriptors.store(coerced.toBigEndian(), at: result, heap: &heap, write: write)
         case "AECreateList":
             try Coding.write(a[3], bytes: Coding.word(DescriptorType.null.rawValue) + Coding.word(0), using: write)
             guard Int32(bitPattern: a[1]) >= 0 else { throw MacError.parameter }

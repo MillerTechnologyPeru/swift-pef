@@ -116,7 +116,15 @@ Native PPC32 execution is documented in [MORA_ABI_BRIDGE.md](docs/MORA_ABI_BRIDG
 The CLI now selects the native fragment runner on PPC32, with initial Graphite clock imports.
 The C bridge passes cross-built QEMU checks; full Swift PPC32 execution and
 broader Graphite application support remain pending. Native execution has no instruction budget
-or fault containment; explicit instruction-limit and framebuffer options are rejected on PPC32.
+or fault containment; an explicit instruction limit is rejected on PPC32.
+
+`SetRect`, `OffsetRect`, `InsetRect`, the rectangle and oval frame, paint, erase and invert calls,
+`LineTo`, `Line`, `DrawChar`, `DrawString`, `CharWidth` and `StringWidth` draw through Graphite with
+the current port into the 640x480, 1-bit screen; ports over other bitmaps are not drawn into.
+`ExitToShell` ends the run. On PPC32 Linux, `--window` shows the screen while the program runs,
+through SDL2 loaded at run time, and `--fullscreen` scales it to the display. The window only shows:
+mouse and keyboard input don't reach the program, and window frames and title bars aren't drawn.
+[Examples/HelloWorld](Examples/HelloWorld) is a program that runs this way on an iBook G4.
 
 ## Targets
 - **`PEFKit`**: Foundation-free Swift library (Embedded Swift validation pending) implementing the `Joy!peff` container parser, `pidata` pattern-initialized data decompressor, 16-bit loader relocation VM, `PEFComputeHashWord` symbol lookup, and Resource Fork readers (AppleDouble `._*`, MacBinary `.bin`, Linux `xattr`).

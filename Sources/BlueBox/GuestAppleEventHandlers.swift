@@ -17,6 +17,15 @@ final class GuestAppleEventHandlers {
         ))
     }
 
+    /// AEInstallCoercionHandler. The handler is kept so the install succeeds; the guest's routine isn't
+    /// called yet, so a coercion that needs it is unimplemented.
+    func installCoercion(from: UInt32, to: UInt32, procedure: UInt32) throws(MacError) {
+        guard procedure != 0, procedure & 1 == 0 else { throw .parameter }
+        dispatcher.coercions.install(from: FourCharCode(from), to: FourCharCode(to)) { _, _ throws(MacError) in
+            throw .unimplemented
+        }
+    }
+
     func handler(for event: AppleEvent) -> AppleEventDispatcher.Entry? {
         dispatcher.handler(eventClass: event.eventClass, eventID: event.eventID)
     }

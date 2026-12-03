@@ -6,14 +6,19 @@ import Graphite
 enum GuestDrawing {
     private static let rectangleCalls: Set<String> = ["SetRect", "OffsetRect", "InsetRect"]
 
+    /// Rectangle and point calls that answer rather than change a rectangle given.
+    private static let questions: Set<String> = ["EqualRect", "EmptyRect", "PtInRect", "SectRect", "SetPt", "EqualPt"]
+
     private static let shapes: [String: (operation: ShapeOperation, isOval: Bool)] = [
         "FrameRect": (.frame, false), "PaintRect": (.paint, false), "EraseRect": (.erase, false),
         "InvertRect": (.invert, false), "FrameOval": (.frame, true), "PaintOval": (.paint, true),
         "EraseOval": (.erase, true), "InvertOval": (.invert, true),
     ]
 
-    static let symbols = rectangleCalls.union(shapes.keys)
-        .union(["LineTo", "Line", "DrawChar", "DrawString", "CharWidth", "StringWidth"])
+    static let symbols = rectangleCalls.union(questions).union(shapes.keys)
+        .union(["LineTo", "Line", "DrawChar", "DrawString", "DrawText"]).union(measurements)
+
+    private static let measurements: Set<String> = ["CharWidth", "StringWidth", "TextWidth", "GetFontInfo", "MeasureText"]
 
     /// Returns false for a drawing call with no port it can draw with.
     static func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
@@ -25,25 +30,24 @@ enum GuestDrawing {
                 try change(symbol, a, &heap)
                 return true
             }
-            if symbol == "CharWidth" || symbol == "StringWidth" {
-                let bytes = symbol == "CharWidth" ? [UInt8(truncatingIfNeeded: a[0])] : try string(at: a[0], heap)
-                var width = 0
-                guard try ports.draw(on: screen, heap: &heap, { port in
-                    width = port.textWidth(macRoman: bytes, fonts: fonts)
-                }) else { return false }
-                frame.returnGPR = UInt32(UInt16(bitPattern: Int16(clamping: width)))
+            if questions.contains(symbol) {
+                try answer(symbol, &frame, a, &heap)
                 return true
+            }
+            if measurements.contains(symbol) {
+                return try measure(symbol, &frame, a, &heap, &ports, screen: screen, fonts: fonts)
             }
             // Arguments are read before the port is borrowed, since both go through the heap.
             let shape = shapes[symbol]
             let rect = shape == nil ? .zero : try self.rect(at: a[0], heap)
-            let text = symbol == "DrawString" ? try string(at: a[0], heap) : [UInt8(truncatingIfNeeded: a[0])]
+            let text = symbol == "DrawString" ? try string(at: a[0], heap)
+                : symbol == "DrawText" ? try run(a, heap) : [UInt8(truncatingIfNeeded: a[0])]
             let h = Int16(truncatingIfNeeded: a[0]), v = Int16(truncatingIfNeeded: a[1])
             return try ports.draw(on: screen, heap: &heap) { port in
                 switch symbol {
                 case "LineTo": port.line(to: Point(v: v, h: h))
                 case "Line": port.line(dh: h, dv: v)
-                case "DrawChar", "DrawString": port.drawText(macRoman: text, fonts: fonts)
+                case "DrawChar", "DrawString", "DrawText": port.drawText(macRoman: text, fonts: fonts)
                 default:
                     guard let shape else { return }
                     if shape.isOval {
@@ -60,6 +64,45 @@ enum GuestDrawing {
         }
     }
 
+    /// CharWidth, StringWidth, TextWidth, MeasureText and GetFontInfo, which ask about the port's text.
+    private static func measure(_ symbol: String, _ frame: inout MORAInvocationFrame, _ a: [UInt32],
+                                _ heap: inout GuestHeap, _ ports: inout GuestPorts, screen: PixelBuffer,
+                                fonts: FontRegistry) throws(MacError) -> Bool {
+        let bytes: [UInt8]
+        switch symbol {
+        case "CharWidth": bytes = [UInt8(truncatingIfNeeded: a[0])]
+        case "StringWidth": bytes = try string(at: a[0], heap)
+        case "TextWidth": bytes = try run(a, heap)
+        // MeasureText(count, textAddr, charLocs).
+        case "MeasureText": bytes = try run([a[1], 0, a[0]], heap)
+        default: bytes = []
+        }
+        var answer: [Int16] = []
+        guard try ports.draw(on: screen, heap: &heap, { port in
+            switch symbol {
+            case "GetFontInfo":
+                let info = port.fontInfo(fonts: fonts)
+                answer = [info.ascent, info.descent, info.widMax, info.leading]
+            case "MeasureText":
+                answer = port.measureText(MacRoman.decode(bytes).unicodeScalars, fonts: fonts).map { Int16(clamping: $0) }
+            default: answer = [Int16(clamping: port.textWidth(macRoman: bytes, fonts: fonts))]
+            }
+        }) else { return false }
+        switch symbol {
+        case "GetFontInfo": try heap.memory.write(words(answer), at: a[0])
+        case "MeasureText": try heap.memory.write(words(answer), at: a[2])
+        default: frame.returnGPR = UInt32(UInt16(bitPattern: answer[0]))
+        }
+        return true
+    }
+
+    /// The characters of DrawText's and TextWidth's buffer, first byte and count.
+    private static func run(_ a: [UInt32], _ heap: GuestHeap) throws(MacError) -> [UInt8] {
+        let first = Int16(truncatingIfNeeded: a[1]), count = Int16(truncatingIfNeeded: a[2])
+        guard first >= 0, count > 0 else { return [] }
+        return try heap.memory.read(a[0] &+ UInt32(first), count: Int(count))
+    }
+
     /// SetRect, OffsetRect and InsetRect, which need no port.
     private static func change(_ symbol: String, _ a: [UInt32], _ heap: inout GuestHeap) throws(MacError) {
         func int16(_ value: UInt32) -> Int16 { Int16(truncatingIfNeeded: value) }
@@ -69,9 +112,34 @@ enum GuestDrawing {
         case "OffsetRect": result = try rect(at: a[0], heap).offsetBy(dh: int16(a[1]), dv: int16(a[2]))
         default: result = try rect(at: a[0], heap).insetBy(dh: int16(a[1]), dv: int16(a[2]))
         }
-        let words = [result.top, result.left, result.bottom, result.right]
-        try heap.memory.write(words.flatMap { [UInt8(truncatingIfNeeded: $0 >> 8), UInt8(truncatingIfNeeded: $0)] },
-                              at: a[0])
+        try store(result, at: a[0], &heap)
+    }
+
+    /// A point passed by value has v in its high half.
+    private static func answer(_ symbol: String, _ frame: inout MORAInvocationFrame, _ a: [UInt32],
+                               _ heap: inout GuestHeap) throws(MacError) {
+        switch symbol {
+        case "EqualRect": frame.returnGPR = try rect(at: a[0], heap) == rect(at: a[1], heap) ? 1 : 0
+        case "EmptyRect": frame.returnGPR = try rect(at: a[0], heap).isEmpty ? 1 : 0
+        case "PtInRect":
+            let point = Point(v: Int16(truncatingIfNeeded: a[0] >> 16), h: Int16(truncatingIfNeeded: a[0]))
+            frame.returnGPR = try rect(at: a[1], heap).contains(point) ? 1 : 0
+        case "SectRect":
+            let result = try rect(at: a[0], heap).intersection(rect(at: a[1], heap))
+            try store(result, at: a[2], &heap)
+            frame.returnGPR = result.isEmpty ? 0 : 1
+        case "SetPt":
+            try heap.memory.write(words([Int16(truncatingIfNeeded: a[2]), Int16(truncatingIfNeeded: a[1])]), at: a[0])
+        default: frame.returnGPR = a[0] == a[1] ? 1 : 0
+        }
+    }
+
+    private static func words(_ values: [Int16]) -> [UInt8] {
+        values.flatMap { [UInt8(truncatingIfNeeded: $0 >> 8), UInt8(truncatingIfNeeded: $0)] }
+    }
+
+    private static func store(_ rect: Rect, at address: UInt32, _ heap: inout GuestHeap) throws(MacError) {
+        try heap.memory.write(words([rect.top, rect.left, rect.bottom, rect.right]), at: address)
     }
 
     private static func rect(at address: UInt32, _ heap: GuestHeap) throws(MacError) -> Rect {

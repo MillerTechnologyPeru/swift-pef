@@ -199,6 +199,20 @@ struct GuestFileManager {
         try chain.create(path, finderInfo: FinderInfo(type: type, creator: creator))
     }
 
+    /// A file's type, creator, flags and the rest of its FInfo, 16 bytes. FSpGetFInfo is a file's only:
+    /// a folder is fnfErr.
+    func finderInfo(_ spec: FileSpec) throws(MacError) -> [UInt8] {
+        let info: CatalogInfo
+        if spec.volume == Self.scratchVolume {
+            guard let path = files.path(of: try route(spec)) else { throw .directoryNotFound }
+            info = try files.catalogInfo(at: path)
+        } else {
+            info = try catalog.catalogInfo(resolved(spec))
+        }
+        guard !info.isDirectory else { throw .fileNotFound }
+        return Array(info.finderInfo.bytes.prefix(16))
+    }
+
     func close(_ reference: Int16) throws(MacError) { try files.close(reference) }
 
     func size(_ reference: Int16) throws(MacError) -> UInt32 {

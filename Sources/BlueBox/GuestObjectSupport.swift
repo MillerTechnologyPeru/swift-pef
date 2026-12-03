@@ -1,0 +1,55 @@
+import CMORA
+import Graphite
+
+/// ObjectSupportLib, the Apple Event object model. It is a library a program imports weakly, but every Mac
+/// OS 9 has it, and programs (BBEdit Lite) give up without it, so BlueBox offers it. Accessors are kept for
+/// the program to get back; nothing resolves an object specifier through them yet.
+struct GuestObjectSupport {
+    static let library = "ObjectSupportLib"
+
+    private struct Key: Hashable {
+        let desiredClass: UInt32
+        let containerType: UInt32
+        let isSystem: Bool
+    }
+
+    private var accessors: [Key: (procedure: UInt32, referenceConstant: UInt32)] = [:]
+
+    mutating func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap) -> Bool {
+        let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(5)) }
+        heap.memory.clearFault()
+        switch symbol {
+        case "AEObjectInit", "AESetObjectCallbacks":
+            frame.returnGPR = 0
+        case "AEInstallObjectAccessor":
+            // AEInstallObjectAccessor(desiredClass, containerType, theAccessor, accessorRefcon, isSysHandler).
+            let key = Key(desiredClass: a[0], containerType: a[1], isSystem: a[4] & 0xFF != 0)
+            accessors[key] = (a[2], a[3])
+            frame.returnGPR = 0
+        case "AEGetObjectAccessor":
+            // AEGetObjectAccessor(desiredClass, containerType, accessor, accessorRefcon, isSysHandler).
+            guard let found = accessors[Key(desiredClass: a[0], containerType: a[1], isSystem: a[4] & 0xFF != 0)] else {
+                frame.returnGPR = UInt32(bitPattern: MacError.handlerNotFound.code)
+                return true
+            }
+            do throws(MacError) {
+                try heap.memory.write(GuestPortCodec.bytes(found.procedure), at: a[2])
+                try heap.memory.write(GuestPortCodec.bytes(found.referenceConstant), at: a[3])
+                frame.returnGPR = 0
+            } catch {
+                // A refused access is the runner's fault to report.
+                heap.keepMemoryFault()
+            }
+        default:
+            return false
+        }
+        return true
+    }
+}
+
+extension GuestImport {
+    /// Whether BlueBox offers a library imported weakly; the others resolve to zero, as absent.
+    static func providesWeakLibrary(_ name: String) -> Bool {
+        name == GuestObjectSupport.library || name == GuestThreads.library
+    }
+}

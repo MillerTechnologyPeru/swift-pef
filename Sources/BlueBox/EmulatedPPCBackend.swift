@@ -12,6 +12,8 @@ enum EmulatedPPCBackend {
         memoryRegions: UnsafeBufferPointer<PPC32MemoryRegion>,
         expectedProcInfo: UInt32? = nil,
         budget: GuestInstructionBudget? = nil,
+        takeCallback: () -> GuestPPCInvocation? = { nil },
+        completeCallback: () -> Void = {},
         dispatchImport: (UInt32, inout MORAInvocationFrame) -> Bool
     ) throws(CallbackError) -> PPCExecutionReport {
         guard arguments.count <= 8 else { throw .tooManyArguments }
@@ -37,7 +39,7 @@ enum EmulatedPPCBackend {
                     in: memory, maxInstructions: maxInstructions, memoryRegions: memoryRegions,
                     budget: budget, configure: { state in
                         for (index, argument) in arguments.enumerated() { state.gpr[index + 3] = argument }
-                    }, dispatchImport: dispatchImport)
+                    }, takeCallback: takeCallback, completeCallback: completeCallback, dispatchImport: dispatchImport)
     }
 
     /// Borrows the mapping and optional memory regions for the complete invocation.
@@ -111,7 +113,8 @@ enum EmulatedPPCBackend {
                                 stackPointer: callbackStack, in: memory,
                                 maxInstructions: budget.remaining,
                                 memoryRegions: memoryRegions, expectedProcInfo: callback.procInfo,
-                                budget: budget, dispatchImport: dispatchImport)
+                                budget: budget, takeCallback: takeCallback, completeCallback: completeCallback,
+                                dispatchImport: dispatchImport)
                             let total = state.timeBase + child.instructions
                             completeCallback()
                             guard child.stop == .returned else {
@@ -120,14 +123,7 @@ enum EmulatedPPCBackend {
                                     r3: child.r3, f1: child.f1, instructions: total)
                             }
                             state.timeBase = total
-                            switch callback.resultSize {
-                            case nil: // AppleEvent handlers return a signed 16-bit OSErr.
-                                frame.returnGPR = UInt32(bitPattern: Int32(Int16(truncatingIfNeeded: child.r3)))
-                            case 1: frame.returnGPR = child.r3 & 0xFF
-                            case 2: frame.returnGPR = child.r3 & 0xFFFF
-                            case 4: frame.returnGPR = child.r3
-                            default: frame.returnGPR = 0
-                            }
+                            frame.returnGPR = callback.result(child.r3)
                         } catch {
                             completeCallback()
                             if (error as? CallbackError) == .unsupportedRoutineDescriptor {

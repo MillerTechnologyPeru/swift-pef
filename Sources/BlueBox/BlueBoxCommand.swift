@@ -78,6 +78,62 @@ struct BlueBoxCommand: ParsableCommand {
             let showsWindow = window, fillsDisplay = fullscreen
             var screenWindow: GuestScreenWindow?
             var windowError: (any Error)?
+            var loadedImage: NativePEFImage?
+            // A function so that the calls a callback makes are served as the program's own are.
+            func serve(_ imported: GuestImport, _ frame: inout MORAInvocationFrame, _ memory: NativeGuestMemory) -> Bool {
+                if traceImports {
+                    var detail = ""
+                    let r4 = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[4] }
+                    if imported.symbol == "FindSymbol", let length = memory.read(at: r4, count: 1)?.first,
+                       let name = memory.read(at: r4 + 1, count: Int(length)) {
+                        detail = " \"\(String(decoding: name, as: UTF8.self))\""
+                    }
+                    print("import \(imported.library):\(imported.symbol)\(detail)")
+                }
+                // Opened at the first call, when everything the guest needs is already mapped.
+                if showsWindow, screenWindow == nil, windowError == nil {
+                    do {
+                        screenWindow = try GuestScreenWindow(screen: toolboxMemory.screenPixels,
+                                                             title: "BlueBox",
+                                                             fullScreen: fillsDisplay)
+                        mapLowMemory()
+                    } catch {
+                        windowError = error
+                        return false
+                    }
+                }
+                guard toolbox.dispatch(imported, frame: &frame, memory: memory) else {
+                    unsupported = imported
+                    return false
+                }
+                if let callback = toolbox.takeCallback(), !run(callback, for: &frame, memory) { return false }
+                screenWindow?.refresh()
+                // Nothing tells the program its window went away, so the run ends here.
+                if screenWindow?.isClosed == true { return false }
+                if traceImports { print("  -> \(hex(frame.returnGPR))") }
+                return true
+            }
+            /// Runs a routine of the guest's that a call asked for, and gives the call its result.
+            func run(_ callback: GuestPPCInvocation, for frame: inout MORAInvocationFrame,
+                     _ memory: NativeGuestMemory) -> Bool {
+                defer { toolbox.completeCallback(memory: memory) }
+                guard let image = loadedImage else { return false }
+                var child = MORAInvocationFrame()
+                do {
+                    let result = try NativePPCBackend.callVector(
+                        at: callback.vector, arguments: callback.arguments, frame: &child, in: memory,
+                        expectedProcInfo: callback.procInfo) { index, frame in
+                        guard UInt64(index) < UInt64(image.imports.count) else { return false }
+                        return serve(image.imports[Int(index)], &frame, memory)
+                    }
+                    guard result.status == MORA_STATUS_SUCCESS else { return false }
+                } catch {
+                    FileHandle.standardError.write(Data("bluebox: callback at \(hex(callback.vector)): \(error)\n".utf8))
+                    return false
+                }
+                frame.returnGPR = callback.result(child.returnGPR)
+                return true
+            }
             let report = try application.dataFork.withUnsafeBytes { bytes in
                 try NativePEFRunner.run(bytes: bytes, application: file, entry: entry,
                                         resolveData: NativeToolbox.resolveData,
@@ -85,40 +141,10 @@ struct BlueBoxCommand: ParsableCommand {
                                         prepared: { image in
                     toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file],
                                             image: image, name: fragmentName)
+                    loadedImage = image
                     // A tick is about a sixtieth of a second. Capped so the window stays answered.
                     toolbox.onIdle { ticks in usleep(min(ticks, 30) * 16_626) }
-                }) { imported, frame, memory in
-                    if traceImports {
-                        var detail = ""
-                        let r4 = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[4] }
-                        if imported.symbol == "FindSymbol", let length = memory.read(at: r4, count: 1)?.first,
-                           let name = memory.read(at: r4 + 1, count: Int(length)) {
-                            detail = " \"\(String(decoding: name, as: UTF8.self))\""
-                        }
-                        print("import \(imported.library):\(imported.symbol)\(detail)")
-                    }
-                    // Opened at the first call, when everything the guest needs is already mapped.
-                    if showsWindow, screenWindow == nil, windowError == nil {
-                        do {
-                            screenWindow = try GuestScreenWindow(screen: toolboxMemory.screenPixels,
-                                                                 title: "BlueBox",
-                                                                 fullScreen: fillsDisplay)
-                            mapLowMemory()
-                        } catch {
-                            windowError = error
-                            return false
-                        }
-                    }
-                    guard toolbox.dispatch(imported, frame: &frame, memory: memory) else {
-                        unsupported = imported
-                        return false
-                    }
-                    screenWindow?.refresh()
-                    // Nothing tells the program its window went away, so the run ends here.
-                    if screenWindow?.isClosed == true { return false }
-                    if traceImports { print("  -> \(hex(frame.returnGPR))") }
-                    return true
-                }
+                }) { serve($0, &$1, $2) }
             }
             if let windowError { throw windowError }
             screenWindow?.refresh(force: true)

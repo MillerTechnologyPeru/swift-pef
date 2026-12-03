@@ -138,6 +138,15 @@ struct NativeToolbox {
     /// Called with the ticks a WaitNextEvent with nothing to report may sleep.
     mutating func onIdle(_ idle: @escaping (UInt32) -> Void) { runtime.idle = idle }
 
+    /// The guest routine the last call asked to have run, if it asked for one. The caller runs it, with the
+    /// toolbox free to serve the routine's own calls, then calls `completeCallback`.
+    mutating func takeCallback() -> GuestPPCInvocation? { runtime.takeAppleEventCallback() }
+
+    mutating func completeCallback(memory: NativeGuestMemory) {
+        runtime.completeAppleEventCallback(read: { memory.read(at: $0, count: $1) },
+                                           write: { memory.write(at: $0, bytes: $1) })
+    }
+
     mutating func dispatch(_ imported: GuestImport, frame: inout MORAInvocationFrame, memory: NativeGuestMemory) -> Bool {
         // Programs read Time directly, so it is as current as their last Toolbox call.
         Self.updateLowMemory()

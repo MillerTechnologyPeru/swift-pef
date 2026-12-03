@@ -38,6 +38,17 @@ struct GuestPPCInvocation {
     var procInfo: UInt32? = nil
     /// The result's size in bytes (0, 1, 2 or 4) when the caller's procInfo gave it; nil is an AppleEvent handler's OSErr.
     var resultSize: UInt8? = nil
+
+    /// What the caller gets back in r3 when the routine returns this.
+    func result(_ r3: UInt32) -> UInt32 {
+        switch resultSize {
+        case nil: UInt32(bitPattern: Int32(Int16(truncatingIfNeeded: r3))) // A signed 16-bit OSErr.
+        case 1: r3 & 0xFF
+        case 2: r3 & 0xFFFF
+        case 4: r3
+        default: 0
+        }
+    }
 }
 
 enum GuestCallbackError: Error, Equatable {

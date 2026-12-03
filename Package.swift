@@ -52,9 +52,12 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/PureSwift/Graphite.git", branch: "master"),
+        // No traits: Graphite's default, FreeType, needs system headers a PPC32 sysroot may not have, and
+        // BlueBox draws with the bitmap font.
+        .package(url: "https://github.com/PureSwift/Graphite.git", branch: "master", traits: []),
         .package(url: "https://github.com/PureSwift/swift-binary-parsing.git", branch: "main"),
-        .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.0")
+        // 1.8.2 and one fix: upstream does not compile for 32-bit PowerPC Linux.
+        .package(url: "https://github.com/PureSwift/swift-argument-parser.git", branch: "feature/powerpc-window-size")
     ],
     targets: [
         .target(name: "CMORATestSupport", path: "Tests/CMORATestSupport", publicHeadersPath: "include"),

@@ -68,6 +68,12 @@ struct ToolboxRuntime {
     /// Low-level event kinds in chronological order; host input delivery is still pending.
     var pendingEventKinds: [UInt16] = []
 
+    /// Whether the program has called ExitToShell.
+    private(set) var hasExited = false
+
+    /// The screen's pixels, which the guest's ports draw into.
+    var screen: PixelBuffer? { quickDraw.mainDevice?.pixels }
+
     /// Supplied screen memory must outlive this runtime and its QuickDraw objects.
     init(screenPixels: UnsafeMutableRawPointer? = nil,
          resources: ResourceFile? = nil,
@@ -128,6 +134,19 @@ struct ToolboxRuntime {
             quickDraw.currentPort = ports.currentPort
             handledImportCount += 1
             return true
+        }
+        if GuestDrawing.symbols.contains(symbol.symbol) {
+            guard let screen,
+                  GuestDrawing.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports,
+                                        screen: screen, fonts: initializeFonts()) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        if symbol.symbol == "ExitToShell" {
+            // The program is over: the runner stops here.
+            hasExited = true
+            handledImportCount += 1
+            return false
         }
         if ports.dispatch(symbol.symbol, frame: &frame, heap: &heap,
                           thePort: globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength }) {

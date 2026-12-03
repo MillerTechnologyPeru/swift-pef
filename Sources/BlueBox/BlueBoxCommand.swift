@@ -28,6 +28,12 @@ struct BlueBoxCommand: ParsableCommand {
     @Option(help: "Write the screen to this file as a PPM image when the run ends.")
     var framebuffer: String?
 
+    @Flag(help: "Show the screen in a window while the program runs (native PPC32 Linux, with SDL2).")
+    var window = false
+
+    @Flag(help: "With --window, fill the display with the guest's screen.")
+    var fullscreen = false
+
     @Flag(help: "Print each Toolbox import as it is called.")
     var traceImports = false
 
@@ -37,6 +43,9 @@ struct BlueBoxCommand: ParsableCommand {
     func validate() throws {
         if let maxInstructions, maxInstructions <= 0 {
             throw ValidationError("Instruction limit must be a positive integer")
+        }
+        if fullscreen, !window {
+            throw ValidationError("--fullscreen needs --window")
         }
     }
 
@@ -51,14 +60,14 @@ struct BlueBoxCommand: ParsableCommand {
             guard maxInstructions == nil else {
                 throw BlueBoxError.invalidArguments("Native PPC32 execution does not support instruction limits")
             }
-            guard framebufferPath == nil else {
-                throw BlueBoxError.invalidArguments("Native PPC32 execution does not yet support framebuffer capture")
-            }
             var unsupported: GuestImport?
             let toolboxMemory = try NativeToolboxMemory()
             let resources = try application.resourceFork.map { try ResourceFile(bytes: $0) }
             var toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file])
             let fragmentName = file.name
+            let showsWindow = window, fillsDisplay = fullscreen
+            var screenWindow: GuestScreenWindow?
+            var windowError: (any Error)?
             let report = try application.dataFork.withUnsafeBytes { bytes in
                 try NativePEFRunner.run(bytes: bytes, application: file, entry: entry,
                                         resolveData: NativeToolbox.resolveData,
@@ -76,18 +85,43 @@ struct BlueBoxCommand: ParsableCommand {
                         }
                         print("import \(imported.library):\(imported.symbol)\(detail)")
                     }
+                    // Opened at the first call, when everything the guest needs is already mapped.
+                    if showsWindow, screenWindow == nil, windowError == nil {
+                        do {
+                            screenWindow = try GuestScreenWindow(screen: toolboxMemory.screenPixels,
+                                                                 title: "BlueBox",
+                                                                 fullScreen: fillsDisplay)
+                        } catch {
+                            windowError = error
+                            return false
+                        }
+                    }
                     guard toolbox.dispatch(imported, frame: &frame, memory: memory) else {
                         unsupported = imported
                         return false
                     }
+                    screenWindow?.refresh()
                     if traceImports { print("  -> \(hex(frame.returnGPR))") }
                     return true
                 }
+            }
+            if let windowError { throw windowError }
+            screenWindow?.refresh(force: true)
+            if let framebufferPath {
+                let screen = UnsafeRawBufferPointer(start: toolboxMemory.screenPixels,
+                                                    count: GuestQuickDrawGlobals.screenByteCount)
+                try Data(GuestFramebuffer.ppm(screen)).write(to: URL(fileURLWithPath: framebufferPath))
+                print("Framebuffer written to \(framebufferPath)")
             }
             let handled = toolbox.runtime.handledImportCount
             print("Native \(report.entry.rawValue): r3=\(report.r3), f1=\(report.f1)")
             if let error = report.initializationError {
                 print("Fragment initialization failed with OSErr \(error)")
+            }
+            if toolbox.runtime.hasExited {
+                print("Exited to the shell")
+                print("Serviced \(handled) Toolbox imports")
+                Foundation.exit(0)
             }
             if let unsupported {
                 print("Unsupported import \(unsupported.library):\(unsupported.symbol)")
@@ -98,6 +132,9 @@ struct BlueBoxCommand: ParsableCommand {
             print("Serviced \(handled) Toolbox imports")
             Foundation.exit(report.call.status == MORA_STATUS_SUCCESS && report.initializationError == nil ? 0 : 1)
             #else
+            guard !window else {
+                throw BlueBoxError.invalidArguments("--window is only available with native PPC32 execution")
+            }
             let report = try application.dataFork.withUnsafeBytes { bytes in
                 try BlueBoxRunner.run(bytes: bytes, resourceFork: application.resourceFork,
                                      captureFramebuffer: framebufferPath != nil,
@@ -112,7 +149,7 @@ struct BlueBoxCommand: ParsableCommand {
                 print("Framebuffer written to \(framebufferPath)")
             }
             switch report.execution.stop {
-            case .returned: Foundation.exit(0)
+            case .returned, .exited: Foundation.exit(0)
             case .instructionLimit: Foundation.exit(124)
             default: Foundation.exit(1)
             }

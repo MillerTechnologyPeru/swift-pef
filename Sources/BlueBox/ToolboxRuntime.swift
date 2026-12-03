@@ -31,6 +31,11 @@ struct ToolboxRuntime {
     private(set) var textEditScrapLength: UInt32?
     private(set) var dialogs: DialogManagerState?
     private(set) var heap = GuestHeap()
+    private var objectSupport = GuestObjectSupport()
+    /// The VCB queue header, once a program has asked for it.
+    private var volumeQueue: UInt32 = 0
+    private var scrap = GuestScrap()
+    private var devices = GuestDevices()
     private let gestalt = GuestGestalt.makeTable()
     /// The Resource Manager's chain of open resource files, over the File Manager's file system.
     private let resourceChain: ResourceChain
@@ -60,8 +65,9 @@ struct ToolboxRuntime {
     private var appleEventDescriptors = GuestAppleEventDescriptors()
     private var launchEventAvailable = true
     private var deliveredAppleEventRecord: [UInt8]?
-    private var appleEventCallbackActive = false
-    private var callbackRecords: UInt32?
+    /// What finishing each guest routine now running has to do, the innermost last: a handler sends events
+    /// of its own, so routines nest.
+    private var callbacks: [CallbackCompletion] = []
     private(set) var pendingAppleEventCallback: GuestPPCInvocation?
 
 
@@ -116,6 +122,16 @@ struct ToolboxRuntime {
         heap.memory.reader = readGuest
         heap.memory.writer = writeGuest
         defer { (heap.memory.reader, heap.memory.writer) = outer }
+        if symbol.library == GuestObjectSupport.library {
+            guard objectSupport.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        if symbol.library == GuestThreads.library {
+            guard GuestThreads.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
+            handledImportCount += 1
+            return true
+        }
         guard symbol.library == "InterfaceLib",
               symbol.symbolClass == .tVector || symbol.symbolClass == .code || symbol.symbolClass == .glue else {
             return false
@@ -159,6 +175,16 @@ struct ToolboxRuntime {
             guard GuestMiscCalls.dispatch(symbol.symbol, frame: &frame, heap: &heap, files: fileManager) else {
                 return false
             }
+            handledImportCount += 1
+            return true
+        }
+        if GuestDevices.symbols.contains(symbol.symbol) {
+            guard devices.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        if GuestScrap.symbols.contains(symbol.symbol) {
+            guard scrap.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
             handledImportCount += 1
             return true
         }
@@ -220,7 +246,7 @@ struct ToolboxRuntime {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             } catch { return false }
         case "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "PBReadSync", "PBRead",
-             "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBHGetVolParmsSync", "PBDTGetPath", "PBDTGetAPPLSync", "PBDTGetIconSync", "PBDTGetIconInfoSync", "PBDTGetCommentSync", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
+             "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBHGetVolParmsSync", "GetVCBQHdr", "PBDTGetPath", "PBDTGetAPPLSync", "PBDTGetIconSync", "PBDTGetIconInfoSync", "PBDTGetCommentSync", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
              "PBDeleteSync", "PBHDeleteSync", "FSpCreate", "FSpDirCreate", "FSpDelete", "FSpRename", "FSpCatMove",
              "FSpSetFLock", "FSpRstFLock":
             guard let readGuest, let writeGuest else { return false }
@@ -279,9 +305,9 @@ struct ToolboxRuntime {
             if routineDescriptors.remove(pointer) != nil { heap.disposePointer(pointer) }
         case "AECreateDesc", "AEDuplicateDesc", "AEDisposeDesc", "AEGetDescData", "AEGetDescDataSize",
              "AECreateList", "AECountItems", "AEPutDesc", "AEPutPtr", "AEGetNthDesc", "AEDeleteItem",
-             "AEGetAttributeDesc", "AEGetParamDesc", "AEGetAttributePtr", "AEGetParamPtr", "AECreateAppleEvent", "AEProcessAppleEvent",
-             "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam",
-             "GetNextEvent", "EventAvail", "WaitNextEvent":
+             "AEGetAttributeDesc", "AEGetParamDesc", "AEGetAttributePtr", "AEGetParamPtr", "AECreateAppleEvent", "AEProcessAppleEvent", "AESend",
+             "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam", "AEPutAttributeDesc",
+             "AEPutAttributePtr", "GetNextEvent", "EventAvail", "WaitNextEvent", "OSEventAvail":
             guard let readGuest, let writeGuest else { return false }
             do {
                 try dispatchAppleEvent(symbol.symbol, frame: &frame, read: readGuest, write: writeGuest)
@@ -318,6 +344,15 @@ struct ToolboxRuntime {
                         }
                     }
                 }
+                frame.returnGPR = 0
+            } catch {
+                frame.returnGPR = UInt32(bitPattern: error.code)
+            }
+        case "AEInstallCoercionHandler":
+            // AEInstallCoercionHandler(fromType, toType, handler, refcon, fromTypeIsDesc, isSysHandler).
+            let arguments = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
+            do throws(MacError) {
+                try appleEventHandlers.installCoercion(from: arguments[0], to: arguments[1], procedure: arguments[2])
                 frame.returnGPR = 0
             } catch {
                 frame.returnGPR = UInt32(bitPattern: error.code)
@@ -470,7 +505,15 @@ struct ToolboxRuntime {
                 lastResourceError = 0
                 try fill(handle, with: try file.bytes(type: key.type, id: key.id))
             } catch { lastResourceError = error.code }
-        case "SetResLoad":
+        case "LMGetCurrentA5", "SetCurrentA5", "SetA5":
+            // PowerPC code reaches its globals through its TOC, so there is one A5 world, named by where
+            // QuickDraw's globals are; setting it changes nothing.
+            guard let globalsAddress else { return false }
+            frame.returnGPR = globalsAddress + GuestQuickDrawGlobals.publicPrefixLength
+        case "LMGetResLoad":
+            // LMGetResLoad: what SetResLoad last set.
+            frame.returnGPR = resourceChain.loadsResources ? 1 : 0
+        case "SetResLoad", "LMSetResLoad":
             resourceChain.loadsResources = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] } & 0xFF != 0
         case "ReleaseResource", "DetachResource":
             let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
@@ -572,6 +615,9 @@ struct ToolboxRuntime {
             heap.reserve(withUnsafeBytes(of: frame.gpr) { Int32(bitPattern: $0.bindMemory(to: UInt32.self)[0]) })
         case "MoreMasters":
             heap.moreMasters()
+        case "MoveHHi":
+            // MoveHHi only places a block to keep the heap from fragmenting; it stays where it is.
+            heap.clearError()
         case "NewPtr", "NewPtrClear", "NewHandle", "NewHandleClear", "NewEmptyHandle",
              "NewPtrSys", "NewPtrSysClear", "NewHandleSys", "NewHandleSysClear":
             guard let writeGuest else { return false }
@@ -848,7 +894,9 @@ struct ToolboxRuntime {
             let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self)) }
             // A trap the table made an address for is served here; any other pointer is a routine of the guest's
             // own, which the runner calls with the registers after the procInfo (CallUniversalProc only).
-            if let trap = traps.trap(at: a[0]) {
+            if windows?.isDefinitionProcedure(a[0]) == true {
+                frame.returnGPR = 0
+            } else if let trap = traps.trap(at: a[0]) {
                 guard trap.isServed else { return false }
                 frame.returnGPR = 0
             } else if symbol.symbol == "CallUniversalProc" {
@@ -859,6 +907,7 @@ struct ToolboxRuntime {
                 let size: UInt8 = [0, 1, 2, 4][Int((procInfo >> 4) & 3)]
                 pendingAppleEventCallback = GuestPPCInvocation(vector: a[0], arguments: Array(a[2 ..< 2 + count]),
                                                                resultSize: size)
+                callbacks.append(.universalProc)
                 frame.returnGPR = 0
             } else { return false }
         case "NMInstall", "NMRemove":
@@ -1186,6 +1235,17 @@ struct ToolboxRuntime {
     }
 }
 
+/// A guest routine now running: a universal procedure needs nothing after it returns, an Apple event handler
+/// has its event and reply to give back.
+private enum CallbackCompletion {
+    case universalProc
+    case appleEvent(records: UInt32, replyDestination: UInt32?)
+
+    var isAppleEvent: Bool {
+        if case .appleEvent = self { true } else { false }
+    }
+}
+
 // MARK: Guest AppleEvent descriptors and the initial host launch event
 extension ToolboxRuntime {
     mutating func takeAppleEventCallback() -> GuestPPCInvocation? {
@@ -1195,10 +1255,18 @@ extension ToolboxRuntime {
 
     mutating func completeAppleEventCallback(read: (UInt32, Int) -> [UInt8]?,
                                             write: (UInt32, [UInt8]) -> Bool) {
-        defer { callbackRecords = nil; appleEventCallbackActive = false }
-        guard let records = callbackRecords else { return }
+        guard case .appleEvent(let records, let replyDestination) = callbacks.popLast() else { return }
         withGuestMemory(read: read, write: write) { runtime in
-            for address in [records, records + 8] {
+            // A sender that asked for the reply gets the record the handler filled, and owns it from here.
+            var lent = [records, records + 8]
+            if let replyDestination {
+                if let reply = read(records + 8, 8), write(replyDestination, reply) {
+                    lent = [records]
+                } else {
+                    runtime.guestMemoryFault = ToolboxMemoryFault(address: replyDestination, write: true)
+                }
+            }
+            for address in lent {
                 do { try runtime.appleEventDescriptors.dispose(at: address, heap: &runtime.heap, read: read, write: write) }
                 catch let fault as ToolboxMemoryFault { runtime.guestMemoryFault = fault }
                 catch { /* A guest may already have disposed a borrowed descriptor. */ }
@@ -1221,19 +1289,44 @@ extension ToolboxRuntime {
         }
     }
 
+    /// Lends an event and its reply to the guest's handler for it, which the runner calls next.
+    private mutating func callAppleEventHandler(_ event: AppleEvent, reply: Descriptor, replyDestination: UInt32? = nil,
+                                                write: (UInt32, [UInt8]) -> Bool,
+                                                read: (UInt32, Int) -> [UInt8]?) throws {
+        guard let handler = appleEventHandlers.handler(for: event) else { throw MacError.eventNotHandled }
+        let records = heap.newPointer(size: 16, clear: true)
+        if let fault = heap.memoryFault { throw fault }
+        guard records != 0 else { throw MacError(Int32(heap.lastError)) }
+        do {
+            try appleEventDescriptors.store(event.descriptor, at: records, heap: &heap, write: write)
+            do {
+                try appleEventDescriptors.store(reply, at: records + 8, heap: &heap, write: write)
+            } catch {
+                try? appleEventDescriptors.dispose(at: records, heap: &heap, read: read, write: write)
+                throw error
+            }
+        } catch { heap.disposePointer(records); throw error }
+        callbacks.append(.appleEvent(records: records, replyDestination: replyDestination))
+        pendingAppleEventCallback = GuestPPCInvocation(vector: UInt32(handler.procedure),
+            arguments: [records, records + 8, UInt32(handler.referenceConstant)],
+            procInfo: GuestRoutineDescriptor.appleEventHandlerProcInfo)
+    }
+
     private mutating func dispatchAppleEvent(_ name: String, frame: inout MORAInvocationFrame,
         read: (UInt32, Int) -> [UInt8]?, write: (UInt32, [UInt8]) -> Bool) throws {
         typealias Coding = GuestAppleEventDescriptors
         let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self)) }
         frame.returnGPR = 0
         switch name {
-        case "GetNextEvent", "EventAvail", "WaitNextEvent":
+        case "GetNextEvent", "EventAvail", "WaitNextEvent", "OSEventAvail":
             // No host feeds mouse or keys yet, so only the launch event, update events and null events
             // come, and WaitNextEvent's mouse region reports nothing.
             let mask = UInt16(truncatingIfNeeded: a[0])
-            let launch = launchEventAvailable && mask & 0x0400 != 0
+            // OSEventAvail sees only the Operating System's queue: none of the events there are here.
+            let isQueueOnly = name == "OSEventAvail"
+            let launch = !isQueueOnly && launchEventAvailable && mask & 0x0400 != 0
             // updateEvt, whose message is the window.
-            let update = !launch && mask & 0x0040 != 0 ? windows?.windowNeedingUpdate : nil
+            let update = !isQueueOnly && !launch && mask & 0x0040 != 0 ? windows?.windowNeedingUpdate : nil
             let where_ = GuestPortCodec.bytes(input.mouse)
             let record: [UInt8]
             if launch {
@@ -1270,7 +1363,8 @@ extension ToolboxRuntime {
             try appleEventDescriptors.store(value, at: a[3], heap: &heap, write: write)
         case "AECountItems":
             let value = try appleEventDescriptors.load(at: a[0], heap: &heap, read: read)
-            guard value.isList || value.isRecord else { throw MacError.wrongDataType }
+            // An Apple event is a record too; its parameters are what is counted.
+            guard value.isList || value.isRecord || value.isAppleEvent else { throw MacError.wrongDataType }
             try Coding.write(a[1], bytes: Coding.word(UInt32(value.count)), using: write)
         case "AEPutDesc", "AEPutPtr", "AEDeleteItem":
             var value = try appleEventDescriptors.load(at: a[0], heap: &heap, read: read)
@@ -1345,7 +1439,8 @@ extension ToolboxRuntime {
             } else {
                 try appleEventDescriptors.store(guestItem, at: a[3], heap: &heap, write: write)
             }
-        case "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam":
+        case "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam", "AEPutAttributeDesc",
+             "AEPutAttributePtr":
             var value = try appleEventDescriptors.load(at: a[0], heap: &heap, read: read)
             let keyword = FourCharCode(a[1])
             switch name {
@@ -1358,7 +1453,7 @@ extension ToolboxRuntime {
                 if a[3] != 0 { try Coding.write(a[3], bytes: Coding.word(UInt32(item.bytes.count)), using: write) }
             default:
                 let item: Descriptor
-                if name == "AEPutParamDesc" {
+                if name == "AEPutParamDesc" || name == "AEPutAttributeDesc" {
                     item = try appleEventDescriptors.load(at: a[2], heap: &heap, read: read)
                 } else {
                     guard Int32(bitPattern: a[4]) >= 0 else { throw MacError.parameter }
@@ -1369,33 +1464,39 @@ extension ToolboxRuntime {
                         : try Coding.read(a[3], count: Int(a[4]), using: read)
                     item = Descriptor(type: type, bytes: bytes)
                 }
-                try value.putParameter(keyword, item)
+                if name == "AEPutAttributeDesc" || name == "AEPutAttributePtr" {
+                    // Only an Apple event has attributes.
+                    guard value.isAppleEvent else { throw MacError.notAppleEvent }
+                    value.setAttribute(keyword, item)
+                } else {
+                    try value.putParameter(keyword, item)
+                }
                 try appleEventDescriptors.update(value, at: a[0], heap: &heap, read: read)
             }
         case "AEProcessAppleEvent":
-            guard !appleEventCallbackActive else { throw MacError.unimplemented }
+            guard !callbacks.contains(where: \.isAppleEvent) else { throw MacError.unimplemented }
             let record = try Coding.read(a[0], count: 16, using: read)
             guard record == deliveredAppleEventRecord else { throw MacError.eventNotHandled }
             deliveredAppleEventRecord = nil
-            let event = AppleEvent(eventClass: AppleEvent.Core.eventClass, eventID: AppleEvent.Core.openApplication)
-            guard let handler = appleEventHandlers.handler(for: event) else { throw MacError.eventNotHandled }
-            let records = heap.newPointer(size: 16, clear: true)
-            if let fault = heap.memoryFault { throw fault }
-            guard records != 0 else { throw MacError(Int32(heap.lastError)) }
-            do {
-                try appleEventDescriptors.store(event.descriptor, at: records, heap: &heap, write: write)
-                do {
-                    try appleEventDescriptors.store(AppleEvent.reply(to: event).descriptor, at: records + 8, heap: &heap, write: write)
-                } catch {
-                    try? appleEventDescriptors.dispose(at: records, heap: &heap, read: read, write: write)
-                    throw error
-                }
-            } catch { heap.disposePointer(records); throw error }
-            callbackRecords = records
-            appleEventCallbackActive = true
-            pendingAppleEventCallback = GuestPPCInvocation(vector: UInt32(handler.procedure),
-                arguments: [records, records + 8, UInt32(handler.referenceConstant)],
-                procInfo: GuestRoutineDescriptor.appleEventHandlerProcInfo)
+            var event = AppleEvent(eventClass: AppleEvent.Core.eventClass, eventID: AppleEvent.Core.openApplication)
+            // keyEventSourceAttr: kAELocalProcess, as when the Finder launches a program.
+            event.descriptor.setAttribute(AppleEvent.Attribute.source, Descriptor(Int16(3)))
+            try callAppleEventHandler(event, reply: AppleEvent.reply(to: event).descriptor, write: write, read: read)
+        case "AESend":
+            // AESend(event, reply, sendMode, priority, timeout, idleProc, filterProc). Only an event a program
+            // sends itself is delivered, and its handler is called at once.
+            var event = try AppleEvent(appleEventDescriptors.load(at: a[0], heap: &heap, read: read))
+            guard let address = event.address, address.type == DescriptorType.processSerialNumber,
+                  address.bytes == [0, 0, 0, 0, 0, 0, 0, 2]
+                    || address.bytes == Coding.word(processes.currentProcess().high)
+                        + Coding.word(processes.currentProcess().low) else { throw MacError.unimplemented }
+            // keyEventSourceAttr: kAEDirectCall.
+            event.descriptor.setAttribute(AppleEvent.Attribute.source, Descriptor(Int16(1)))
+            // kAEQueueReply and kAEWaitReply ask for a reply; the handler of another event gets a null one.
+            let wantsReply = a[2] & 3 >= 2
+            try Coding.write(a[1], bytes: Coding.word(DescriptorType.null.rawValue) + Coding.word(0), using: write)
+            try callAppleEventHandler(event, reply: wantsReply ? AppleEvent.reply(to: event).descriptor : .null,
+                                      replyDestination: wantsReply ? a[1] : nil, write: write, read: read)
         default: throw MacError.unimplemented
         }
     }
@@ -1403,6 +1504,46 @@ extension ToolboxRuntime {
 
 // MARK: Read-only File Manager
 extension ToolboxRuntime {
+    /// A QHdr and one VCB for each mounted volume, from what Graphite's File Manager reports of it: the
+    /// fields up to vcbVRefNum, the rest zero. They are made once, so later changes to a volume don't show.
+    private mutating func makeVolumeQueue(write: (UInt32, [UInt8]) -> Bool) throws -> UInt32 {
+        typealias Coding = GuestAppleEventDescriptors
+        let vcbByteCount: Int32 = 178
+        func short(_ value: some BinaryInteger) -> [UInt8] { GuestPortCodec.bytes(UInt16(truncatingIfNeeded: value)) }
+        func allocate(_ size: Int32) throws -> UInt32 {
+            let address = heap.newPointer(size: size, clear: true)
+            if let fault = heap.memoryFault { throw fault }
+            guard address != 0 else { throw MacError(Int32(heap.lastError)) }
+            return address
+        }
+        var blocks: [UInt32] = []
+        for index in 1 ... Int16.max {
+            var param = HVolumeParam()
+            param.volumeIndex = index
+            let outcome = fileManager.files.volumeInformation(param, name: nil)
+            guard outcome.param.result == 0 else { break }
+            let volume = outcome.param
+            let block = try allocate(vcbByteCount)
+            let name = Array((outcome.name?.lengthPrefixed ?? [0]).prefix(28))
+            // qType (fsQType), vcbFlags, vcbSigWord, then the HFS master directory block's fields.
+            var fields = short(5) + short(0) + short(volume.signature)
+            fields += Coding.word(volume.creationDate) + Coding.word(volume.modificationDate)
+            fields += short(volume.attributes) + short(volume.rootFileCount) + short(volume.bitmapBlock)
+            fields += short(volume.allocationPointer) + short(volume.allocationBlocks)
+            fields += Coding.word(volume.allocationBlockSize) + Coding.word(volume.clumpSize)
+            fields += short(volume.firstAllocationBlock) + Coding.word(volume.nextCatalogID) + short(volume.freeBlocks)
+            try Coding.write(block + 4, bytes: fields, using: write)
+            try Coding.write(block + 44, bytes: name, using: write)
+            try Coding.write(block + 72, bytes: short(volume.driveNumber) + short(volume.driverReference)
+                + short(volume.fileSystemID) + short(volume.volume), using: write)
+            if let previous = blocks.last { try Coding.write(previous, bytes: Coding.word(block), using: write) }
+            blocks.append(block)
+        }
+        let header = try allocate(10)
+        try Coding.write(header + 2, bytes: Coding.word(blocks.first ?? 0) + Coding.word(blocks.last ?? 0), using: write)
+        return header
+    }
+
     private mutating func dispatchFileManager(_ name: String, frame: inout MORAInvocationFrame,
         read: (UInt32, Int) -> [UInt8]?, write: (UInt32, [UInt8]) -> Bool) throws {
         typealias Coding = GuestAppleEventDescriptors
@@ -1442,6 +1583,10 @@ extension ToolboxRuntime {
                 try Coding.write(param.namePointer, bytes: found.lengthPrefixed, using: write)
             }
             frame.returnGPR = UInt32(bitPattern: outcome.result.code)
+        case "GetVCBQHdr":
+            // The File Manager's queue of mounted volumes: a QHdr whose VCBs a program walks itself.
+            if volumeQueue == 0 { volumeQueue = try makeVolumeQueue(write: write) }
+            frame.returnGPR = volumeQueue
         case "PBDTGetPath", "PBDTGetAPPLSync", "PBDTGetIconSync", "PBDTGetIconInfoSync", "PBDTGetCommentSync":
             // A DTPBRec: ioResult (16), ioVRefNum (22) and ioDTRefNum (24). Graphite gives each volume a
             // reference number and an empty desktop database, so the lookups find nothing.

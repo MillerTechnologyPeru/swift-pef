@@ -33,6 +33,8 @@ struct BlueBoxRunReport {
         case .alertPending:
             let text = pendingAlert?.items.filter { !$0.isButton }.map(\.text).joined(separator: " | ") ?? ""
             return "StopAlert #\(pendingAlert?.id ?? 0) awaiting input: \(text) (\(context))"
+        case .exited:
+            return "exited to the shell (\(context))"
         case .returned:
             return "returned r3=\(execution.r3), f1=\(execution.f1) (\(context))"
         case .initializationFailed(let error):
@@ -316,6 +318,8 @@ enum BlueBoxRunner {
         }
         if let fault = toolbox.guestMemoryFault {
             execution.stop = .memoryFault(address: fault.address, write: fault.write)
+        } else if toolbox.hasExited {
+            execution.stop = .exited
         } else if toolbox.pendingAlert != nil {
             execution.stop = .alertPending
         }

@@ -459,6 +459,17 @@ struct ToolboxRuntime {
             let type = FourCharCode(withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] })
             frame.returnGPR = UInt32(UInt16(bitPattern: resourceChain.uniqueID(type: type, oneFile: symbol.symbol == "Unique1ID")))
             lastResourceError = 0
+        case "LoadResource":
+            // LoadResource(theResource): reads in a resource that SetResLoad(false) or purging left empty.
+            let handle = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            guard let (key, file) = resource(of: handle) else {
+                lastResourceError = MacError.resourceNotFound.code
+                break
+            }
+            do throws(MacError) {
+                lastResourceError = 0
+                try fill(handle, with: try file.bytes(type: key.type, id: key.id))
+            } catch { lastResourceError = error.code }
         case "SetResLoad":
             resourceChain.loadsResources = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] } & 0xFF != 0
         case "ReleaseResource", "DetachResource":
@@ -1122,9 +1133,15 @@ struct ToolboxRuntime {
         let key = GuestResourceKey(reference: found.reference, type: found.resource.type, id: found.resource.id)
         if let handle = resourceHandles[key] {
             lastResourceError = 0
+            if let bytes = found.bytes {
+                do throws(MacError) {
+                    try fill(handle, with: bytes)
+                } catch { lastResourceError = error.code }
+            }
             return handle
         }
-        let handle = heap.loadedHandle(bytes: found.bytes ?? [])
+        // With SetResLoad(false) the handle is empty until the resource is loaded.
+        let handle = found.bytes.map { heap.loadedHandle(bytes: $0) } ?? heap.newEmptyHandle()
         guard handle != 0 else {
             lastResourceError = heap.lastError == 0 ? -108 : Int32(heap.lastError)
             return 0
@@ -1132,6 +1149,14 @@ struct ToolboxRuntime {
         resourceHandles[key] = handle
         lastResourceError = 0
         return handle
+    }
+
+    /// Reads a resource's bytes into its handle if the handle is empty; a loaded one is left as it is.
+    private mutating func fill(_ handle: UInt32, with bytes: [UInt8]) throws(MacError) {
+        guard try heap.memory.load32(handle) == 0 else { return }
+        heap.reallocateHandle(handle, Int32(clamping: bytes.count))
+        guard heap.lastError == 0 else { throw .memoryFull }
+        if !bytes.isEmpty { try heap.memory.write(bytes, at: try heap.memory.load32(handle)) }
     }
 
     /// Load the built-in fallback once per fragment; resource and host font loading are separate.

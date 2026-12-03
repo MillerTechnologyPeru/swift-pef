@@ -26,6 +26,12 @@ final class GuestAppleEventHandlers {
         }
     }
 
+    /// AECoerceDesc, by Graphite's standard coercions and the installed handlers. The descriptor's numbers
+    /// are the host's. errAECoercionFail where there is no coercion.
+    func coerce(_ descriptor: Descriptor, to type: FourCharCode) throws(MacError) -> Descriptor {
+        try dispatcher.coercions.coerce(descriptor, to: type)
+    }
+
     func handler(for event: AppleEvent) -> AppleEventDispatcher.Entry? {
         dispatcher.handler(eventClass: event.eventClass, eventID: event.eventID)
     }

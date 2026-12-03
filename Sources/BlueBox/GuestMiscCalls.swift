@@ -4,8 +4,14 @@ import Graphite
 /// The date, desk accessory and file calls a small application makes besides the managers' own.
 enum GuestMiscCalls {
     static let symbols: Set<String> = ["SecondsToDate", "OpenDeskAcc", "FSWrite", "FlushVol", "GetVRefNum",
-                                       "UppercaseText", "LowercaseText", "GetLabel",
+                                       "UppercaseText", "LowercaseText", "UpperString", "GetLabel",
                                        "HMGetBalloons"]
+
+    private static func changeCase(_ byte: UInt8, upper: Bool) -> UInt8 {
+        let character = MacRoman.decode([byte])
+        let changed = upper ? character.uppercased() : character.lowercased()
+        return changed.count == 1 ? MacRoman.byte(changed.first!) ?? byte : byte
+    }
 
     static func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
                          files: GuestFileManager) -> Bool {
@@ -31,12 +37,17 @@ enum GuestMiscCalls {
                 // MacRoman lacks stays as it is.
                 let count = Int(Int16(truncatingIfNeeded: a[1]))
                 guard count > 0 else { break }
-                let text = try heap.memory.read(a[0], count: count).map { byte in
-                    let character = MacRoman.decode([byte])
-                    let changed = symbol == "UppercaseText" ? character.uppercased() : character.lowercased()
-                    return changed.count == 1 ? MacRoman.byte(changed.first!) ?? byte : byte
+                let text = try heap.memory.read(a[0], count: count).map {
+                    Self.changeCase($0, upper: symbol == "UppercaseText")
                 }
                 try heap.memory.write(text, at: a[0])
+            case "UpperString":
+                // UpperString(theString, diacSensitive). Stripping the diacritics isn't served.
+                guard a[1] & 0xFF != 0 else { return false }
+                let length = Int(try heap.memory.read(a[0], count: 1)[0])
+                guard length > 0 else { break }
+                let text = try heap.memory.read(a[0] &+ 1, count: length).map { Self.changeCase($0, upper: true) }
+                try heap.memory.write(text, at: a[0] &+ 1)
             case "SecondsToDate":
                 // SecondsToDate(secs, d): a DateTimeRec is seven words.
                 let parts = MacDate(classicSeconds: a[0]).parts

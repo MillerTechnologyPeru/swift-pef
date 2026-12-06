@@ -39,6 +39,7 @@ struct ToolboxRuntime {
     private var volumeQueue: UInt32 = 0
     private var scrap = GuestScrap()
     private var devices = GuestDevices()
+    private var probeCalls = GuestProbeCalls()
     private let gestalt = GuestGestalt.makeTable()
     /// The Resource Manager's chain of open resource files, over the File Manager's file system.
     private let resourceChain: ResourceChain
@@ -193,6 +194,7 @@ struct ToolboxRuntime {
                   GuestGWorlds.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, screen: screen,
                                         thePort: globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength })
             else { return false }
+            if symbol.symbol == "NewGWorld" { probeCalls.error = Int16(truncatingIfNeeded: frame.returnGPR) }
             quickDraw.currentPort = ports.currentPort
             handledImportCount += 1
             return true
@@ -218,6 +220,14 @@ struct ToolboxRuntime {
         }
         if GuestScrap.symbols.contains(symbol.symbol) {
             guard scrap.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        if GuestProbeCalls.symbols.contains(symbol.symbol) {
+            guard let screen,
+                  probeCalls.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, screen: screen,
+                                      globals: globalsAddress) else { return false }
+            quickDraw.currentPort = ports.currentPort
             handledImportCount += 1
             return true
         }
@@ -280,7 +290,7 @@ struct ToolboxRuntime {
             } catch { return false }
         case "FSpGetFInfo", "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "PBReadSync", "PBRead",
              "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBHGetVolParmsSync", "GetVCBQHdr", "PBDTGetPath", "PBDTGetAPPLSync", "PBDTGetIconSync", "PBDTGetIconInfoSync", "PBDTGetCommentSync", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
-             "PBDeleteSync", "PBHDeleteSync", "FSpCreate", "FSpDirCreate", "FSpDelete", "FSpRename", "FSpCatMove",
+             "PBDeleteSync", "PBHDeleteSync", "Create", "FSOpen", "FSpCreate", "FSpDirCreate", "FSpDelete", "FSpRename", "FSpCatMove",
              "FSpSetFLock", "FSpRstFLock":
             guard let readGuest, let writeGuest else { return false }
             if symbol.symbol == "PBRead" || symbol.symbol == "PBGetCatInfo" {
@@ -1859,6 +1869,21 @@ extension ToolboxRuntime {
             let bits = UInt16(bitPattern: reference)
             do { try Coding.write(a[2], bytes: [UInt8(bits >> 8), UInt8(truncatingIfNeeded: bits)], using: write) }
             catch { try? fileManager.close(reference); throw error }
+        case "Create", "FSOpen":
+            // The classic calls, by name: Create(name, vRefNum, creator, type) and FSOpen(name, vRefNum,
+            // refNum). Here the default volume, 0, is the scratch volume's root, where a program can write.
+            let length = try Coding.read(a[0], count: 1, using: read)[0]
+            let item = PascalString(bytes: Array(try Coding.read(a[0], count: Int(length) + 1, using: read).dropFirst()))
+            let volume = Int16(truncatingIfNeeded: a[1])
+            let spec = FileSpec(volume: volume == 0 ? GuestFileManager.scratchVolume : volume, parent: DirectoryID(2), name: item)
+            let routed = try fileManager.route(spec, allowingPath: false)
+            if name == "Create" {
+                try fileManager.files.createFile(routed, creator: FourCharCode(a[2]), type: FourCharCode(a[3]))
+            } else {
+                let opened = try fileManager.files.open(routed, fork: .data, permission: ForkPermission(0)).reference
+                let bits = UInt16(bitPattern: opened)
+                try Coding.write(a[2], bytes: [UInt8(bits >> 8), UInt8(truncatingIfNeeded: bits)], using: write)
+            }
         case "FSClose": try fileManager.close(reference)
         case "GetEOF", "GetFPos":
             let value = try name == "GetEOF" ? fileManager.size(reference) : fileManager.position(reference)
@@ -1885,4 +1910,9 @@ extension ToolboxRuntime {
         default: throw MacError.unimplemented
         }
     }
+}
+
+extension ToolboxRuntime {
+    /// Where the program's own files are, until the run ends.
+    var scratchFolder: String { fileManager.sandbox.root }
 }

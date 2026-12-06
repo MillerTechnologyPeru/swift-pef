@@ -337,6 +337,8 @@ enum BlueBoxRunner {
         let snapshot = captureFramebuffer ? GuestFramebuffer.ppm(UnsafeRawBufferPointer(
             start: memory.hostPointer(for: GuestQuickDrawGlobals.screenAddress),
             count: GuestQuickDrawGlobals.screenByteCount)) : nil
+        // The program's own files go with the run; keep a copy if asked.
+        keepProgramFiles(from: toolbox.scratchFolder)
         return BlueBoxRunReport(execution: execution, codeAddress: code, toc: toc,
                                 initialStackPointer: stackPointer,
                                 sectionCount: allocations.count, imports: imports,

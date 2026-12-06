@@ -147,6 +147,7 @@ struct BlueBoxCommand: ParsableCommand {
             }
             if let windowError { throw windowError }
             screenWindow?.refresh(front: toolbox.runtime.shownWindow, force: true)
+            keepProgramFiles(from: toolbox.runtime.scratchFolder)
             if let framebufferPath {
                 let screen = UnsafeRawBufferPointer(start: toolboxMemory.screenPixels,
                                                     count: GuestQuickDrawGlobals.screenByteCount)

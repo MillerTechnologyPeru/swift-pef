@@ -190,11 +190,12 @@ struct ToolboxRuntime {
             return true
         }
         if GuestGWorlds.symbols.contains(symbol.symbol) {
+            if ports.mainDevice == 0 { ports.mainDevice = (try? devices.main(&heap)) ?? 0 }
             guard let screen,
                   GuestGWorlds.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, screen: screen,
-                                        thePort: globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength })
+                                        thePort: globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength },
+                                        error: &probeCalls.error)
             else { return false }
-            if symbol.symbol == "NewGWorld" { probeCalls.error = Int16(truncatingIfNeeded: frame.returnGPR) }
             quickDraw.currentPort = ports.currentPort
             handledImportCount += 1
             return true
@@ -1330,6 +1331,7 @@ struct ToolboxRuntime {
         if let fonts { return fonts }
         let registry = FontRegistry()
         _ = registry.face(family: FontRegistry.systemFont)
+        GuestResourceFonts.register(from: resourceChain, into: registry)
         fonts = registry
         return registry
     }

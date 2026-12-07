@@ -7,7 +7,6 @@ struct GuestProbeCalls {
     /// What QDError returns: the last error one of these calls or NewGWorld left.
     var error: Int16 = 0
     private var polygons: [UInt32: UInt32] = [:]
-    private var states: [UInt32: UInt32] = [:]
 
     private static let verbs = ["Frame", "Paint", "Erase", "Invert", "Fill"]
     private static let shapeSymbols = Set(verbs.flatMap { verb in
@@ -18,8 +17,8 @@ struct GuestProbeCalls {
         "OpenPoly", "ClosePoly", "KillPoly", "OffsetPoly", "ScalePt", "MapPt", "MapRect", "MapRgn", "MapPoly",
         "BitMapToRegion", "ScrollRect", "CopyMask", "CharExtra", "QDError", "Random", "StuffHex", "PtToAngle",
         "SlopeFromAngle", "AngleFromSlope", "Fix2SmallFract", "SmallFract2Fix", "RGB2CMY", "CMY2RGB",
-        "RGB2HSL", "HSL2RGB", "RGB2HSV", "HSV2RGB", "GetPixel", "GetCPixel", "SetCPixel", "DisposeGWorld",
-        "GetGWorldDevice", "GetPixBaseAddr", "GetPixelsState", "AllowPurgePixels", "NoPurgePixels",
+        "RGB2HSL", "HSL2RGB", "RGB2HSV", "HSV2RGB", "GetPixel", "GetCPixel", "SetCPixel",
+        "GetPixBaseAddr", "GetPixelsState", "AllowPurgePixels", "NoPurgePixels",
         "PixMap32Bit", "QDDone", "OffscreenVersion",
     ])
 
@@ -170,19 +169,10 @@ struct GuestProbeCalls {
             }
             try GuestRegionManager.store(Region(unionOf: set), in: a[0], &heap)
             frame.returnGPR = 0
-        case "DisposeGWorld":
-            let pixMap = try GuestPortCodec.pixMapHandle(of: a[0], heap)
-            let base = try heap.memory.load32(try heap.memory.load32(pixMap))
-            heap.disposePointer(base)
-            heap.disposeHandle(pixMap)
-            heap.disposePointer(a[0])
-            ports.forget(a[0])
-        // There are no GDevice records for worlds.
-        case "GetGWorldDevice": frame.returnGPR = 0
         case "GetPixBaseAddr": frame.returnGPR = try heap.memory.load32(try heap.memory.load32(a[0]))
-        case "GetPixelsState": frame.returnGPR = states[a[0]] ?? 0
-        case "AllowPurgePixels": states[a[0], default: 0] |= 1 << 6
-        case "NoPurgePixels": states[a[0], default: 0] &= ~(1 << 6)
+        case "GetPixelsState": frame.returnGPR = ports.pixelStates[a[0]] ?? 0
+        case "AllowPurgePixels": ports.pixelStates[a[0], default: 0] |= 1 << 6
+        case "NoPurgePixels": ports.pixelStates[a[0], default: 0] &= ~(1 << 6)
         case "PixMap32Bit": frame.returnGPR = 0
         case "QDDone": frame.returnGPR = 1
         default: frame.returnGPR = 336 // OffscreenVersion, as Mac OS 9.2.2 answered.

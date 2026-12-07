@@ -7,9 +7,10 @@ struct GuestDevices {
         "GetMainDevice", "GetDeviceList", "GetMaxDevice", "GetNextDevice", "TestDeviceAttribute",
     ]
 
-    /// gdFlags: gdDevType, bit 0, set for a color device, mainScreen, screenDevice and screenActive.
-    private static let flags: UInt16 = 1 | 1 << 11 | 1 << 13 | 1 << 15
-    private static let byteCount = 62
+    /// gdFlags as Mac OS 9.2.2 gave its 32-bit main screen (GWorldCapture.c): a color device, the main screen,
+    /// a screen device, active, and the bits the Device Manager sets for it.
+    private static let flags: UInt16 = 0xBC21
+    static let byteCount = 62
 
     /// The main device's GDHandle, once a program has asked for it.
     private var device: UInt32 = 0
@@ -39,7 +40,7 @@ struct GuestDevices {
         return true
     }
 
-    private mutating func main(_ heap: inout GuestHeap) throws(MacError) -> UInt32 {
+    mutating func main(_ heap: inout GuestHeap) throws(MacError) -> UInt32 {
         if device != 0 { return device }
         let bounds = GuestQuickDrawGlobals.screenBounds
         let pixMap = try GuestPortCodec.newPixMap(base: GuestQuickDrawGlobals.screenAddress,
@@ -59,5 +60,34 @@ struct GuestDevices {
         try heap.memory.write(record, at: GuestPortCodec.long(try heap.memory.read(handle, count: 4), 0))
         device = handle
         return handle
+    }
+}
+
+extension GuestDevices {
+    /// A GDevice record for a world's pixels: gdType (direct for more than 8 bits), gdFlags (color, and for
+    /// more than 1 bit a color device), gdPMap, gdRect and gdMode -1, as Mac OS 9.2.2 gave a world.
+    static func newWorldDevice(pixMapRecord: [UInt8], depth: Int16, bounds: Rect,
+                               _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
+        let map = heap.newHandle(size: Int32(GuestPortCodec.pixMapByteCount), clear: true)
+        let handle = heap.newHandle(size: Int32(byteCount), clear: true)
+        guard map != 0, handle != 0 else { throw .memoryFull }
+        try heap.memory.write(pixMapRecord, at: try heap.memory.load32(map))
+        var record = [UInt8](repeating: 0, count: byteCount)
+        func put(_ value: [UInt8], _ offset: Int) { record.replaceSubrange(offset ..< offset + value.count, with: value) }
+        put(GuestPortCodec.bytes(UInt16(depth <= 8 ? 0 : 2)), 4)
+        put(GuestPortCodec.bytes(UInt16(depth == 1 ? 0x4000 : 0x4001)), 20)
+        put(GuestPortCodec.bytes(map), 22)
+        put(GuestPortCodec.bytes(bounds), 34)
+        put(GuestPortCodec.bytes(UInt32(bitPattern: -1)), 42)
+        try heap.memory.write(record, at: try heap.memory.load32(handle))
+        return handle
+    }
+
+    /// Frees a world's device and its pixel map.
+    static func disposeWorldDevice(_ handle: UInt32, _ heap: inout GuestHeap) {
+        guard handle != 0, let master = try? heap.memory.load32(handle), master != 0,
+              let map = try? heap.memory.load32(master &+ 22) else { return }
+        if map != 0 { heap.disposeHandle(map) }
+        heap.disposeHandle(handle)
     }
 }

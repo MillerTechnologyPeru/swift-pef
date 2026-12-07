@@ -41,6 +41,8 @@ struct GuestAppleEventDescriptors {
         let type = FourCharCode(Self.word(record))
         let handle = Self.word(record, 4)
         if type == DescriptorType.null, handle == 0 { return .null }
+        // A flat descriptor with no handle has no data: BBEdit Lite makes a typeTrue that way.
+        if handle == 0, !Self.isStructured(type) { return Descriptor(type: type, bytes: []) }
         // A program may build a descriptor over a handle of its own. A flat one over a handle once given out
         // for something else is stale.
         if !Self.isStructured(type), let given = values[handle],

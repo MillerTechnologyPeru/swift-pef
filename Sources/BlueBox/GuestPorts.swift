@@ -12,6 +12,14 @@ struct GuestPorts {
     /// Color ports keep their patterns here, since their records hold pixel pattern handles.
     private var colorPatterns: [UInt32: (pen: Pattern, back: Pattern, fill: Pattern)] = [:]
 
+    /// The current graphics device, as GetGWorld says it (0 until a program asks), the main device's handle,
+    /// and the device each world made for itself, or was given.
+    var currentDevice: UInt32 = 0
+    var mainDevice: UInt32 = 0
+    var worldDevices: [UInt32: UInt32] = [:]
+    /// GetPixelsState for each pixel map: locked (bit 7) and purgeable (bit 6).
+    var pixelStates: [UInt32: UInt32] = [:]
+
     /// The Graphite port for the current guest port.
     var currentPort: Port? { ports[current] }
 
@@ -61,6 +69,7 @@ struct GuestPorts {
         guard let bitmap = try GuestBitmap(base: record.baseAddress, rowBytes: record.rowBytes,
                                            bounds: record.bounds,
                                            depth: try GuestPortCodec.depth(of: current, heap),
+                                           table: try GuestPortCodec.portTable(of: current, heap),
                                            screen: screen, heap) else { return false }
         let port = try mirror(current, record, heap)
         port.pixels = bitmap.pixels
@@ -95,10 +104,11 @@ struct GuestPorts {
         let needsPort = !["SetPort", "GetPort", "OpenPort", "InitPort", "ClosePort"].contains(symbol)
         if needsPort, current == 0 { return false }
         // A color that isn't one of the old ones has no RGB here.
-        if symbol == "GetForeColor" || symbol == "GetBackColor", let record = try? record(at: current, heap),
+        let isColor = (try? GuestPortCodec.isColor(current, heap)) ?? false
+        if !isColor, symbol == "GetForeColor" || symbol == "GetBackColor", let record = try? record(at: current, heap),
            RGBColor(classic: symbol == "GetForeColor" ? record.foreColor : record.backColor) == nil { return false }
         // Nor is any other RGB matched to one.
-        if symbol == "RGBForeColor" || symbol == "RGBBackColor",
+        if !isColor, symbol == "RGBForeColor" || symbol == "RGBBackColor",
            (try? heap.memory.read(a[0], count: 6)) != nil, (try? Self.oldColor(at: a[0], heap)) == .some(nil) {
             return false
         }
@@ -167,7 +177,11 @@ struct GuestPorts {
             // The RGB of the old color ForeColor or BackColor set; dispatch refuses any other.
             let record = try record(at: current, heap)
             let constant = symbol == "GetForeColor" ? record.foreColor : record.backColor
-            let color = RGBColor(classic: constant) ?? .black
+            var color = RGBColor(classic: constant) ?? .black
+            // A color port holds the RGB itself.
+            if try GuestPortCodec.isColor(current, heap) {
+                color = try Self.rgb(at: current &+ (symbol == "GetForeColor" ? 36 : 42), heap)
+            }
             try heap.memory.write([color.red, color.green, color.blue].flatMap {
                 [UInt8(truncatingIfNeeded: $0 >> 8), UInt8(truncatingIfNeeded: $0)]
             }, at: a[0])
@@ -213,23 +227,35 @@ struct GuestPorts {
             case "TextMode": port.text.mode = TransferMode(rawValue: int16(a[0]))
             case "TextSize": port.text.size = int16(a[0])
             case "SpaceExtra": port.text.spaceExtra = Fixed(rawValue: Int32(bitPattern: a[0]))
-            case "RGBForeColor": record.foreColor = try Self.oldColor(at: a[0], heap) ?? record.foreColor
-            case "RGBBackColor": record.backColor = try Self.oldColor(at: a[0], heap) ?? record.backColor
-            case "ForeColor": record.foreColor = Int32(bitPattern: a[0])
-            case "BackColor": record.backColor = Int32(bitPattern: a[0])
+            case "RGBForeColor", "RGBBackColor", "ForeColor", "BackColor":
+                let foreground = symbol == "RGBForeColor" || symbol == "ForeColor"
+                if try GuestPortCodec.isColor(current, heap) {
+                    // A color port holds the RGB, and the pixel value that is nearest to it.
+                    let color = symbol.hasPrefix("RGB") ? try Self.rgb(at: a[0], heap)
+                        : RGBColor(classic: Int32(bitPattern: a[0]))
+                    if let color {
+                        try heap.memory.write([color.red, color.green, color.blue].flatMap { Self.words(Int16(bitPattern: $0)) },
+                                              at: current &+ (foreground ? 36 : 42))
+                        let value = Int32(bitPattern: try Self.pixelValue(of: color, in: current, heap))
+                        if foreground { record.foreColor = value } else { record.backColor = value }
+                    }
+                } else if symbol.hasPrefix("RGB") {
+                    let old = try Self.oldColor(at: a[0], heap)
+                    if foreground { record.foreColor = old ?? record.foreColor } else { record.backColor = old ?? record.backColor }
+                } else if foreground {
+                    record.foreColor = Int32(bitPattern: a[0])
+                } else {
+                    record.backColor = Int32(bitPattern: a[0])
+                }
             default: port.backPattern = Pattern(try heap.memory.read(a[0], count: 8)) // BackPat
             }
             port.store(in: &record)
             port.apply(record)
+            try applyColors(to: port, at: current, heap)
             if try GuestPortCodec.isColor(current, heap) {
                 colorPatterns[current] = (record.pen.pattern, record.backPattern, record.fillPattern)
             }
             try GuestPortCodec.write(record, at: current, &heap)
-            // A color port holds the RGB itself too, at rgbFgColor or rgbBkColor.
-            if symbol == "RGBForeColor" || symbol == "RGBBackColor", try GuestPortCodec.isColor(current, heap) {
-                try heap.memory.write(try heap.memory.read(a[0], count: 6),
-                                      at: current &+ (symbol == "RGBForeColor" ? 36 : 42))
-            }
         }
     }
 
@@ -247,7 +273,31 @@ struct GuestPorts {
         let port = ports[address] ?? Port(portRect: record.portRect)
         ports[address] = port
         port.apply(record)
+        try applyColors(to: port, at: address, heap)
         return port
+    }
+
+    /// A color port's colors are its RGB, not the record's pixel values, which `apply` reads as old colors.
+    private func applyColors(to port: Port, at address: UInt32, _ heap: GuestHeap) throws(MacError) {
+        guard try GuestPortCodec.isColor(address, heap) else { return }
+        port.foreColor = try Self.rgb(at: address &+ 36, heap)
+        port.backColor = try Self.rgb(at: address &+ 42, heap)
+    }
+
+    private static func rgb(at address: UInt32, _ heap: GuestHeap) throws(MacError) -> RGBColor {
+        let bytes = try heap.memory.read(address, count: 6)
+        return RGBColor(red: GuestPortCodec.word(bytes, 0), green: GuestPortCodec.word(bytes, 2),
+                        blue: GuestPortCodec.word(bytes, 4))
+    }
+
+    /// The pixel value of a color in a color port's pixels: its table's nearest entry, or the RGB itself.
+    private static func pixelValue(of color: RGBColor, in port: UInt32, _ heap: GuestHeap) throws(MacError) -> UInt32 {
+        let depth = try GuestPortCodec.depth(of: port, heap)
+        guard let format = PixelFormat(depth: Int(depth)) else { return 0 }
+        let sample = PixelBuffer(bounds: Rect(top: 0, left: 0, bottom: 1, right: 1), format: format,
+                                 colorTable: try GuestPortCodec.portTable(of: port, heap))
+        sample.alphaByte = 0
+        return sample.value(for: color)
     }
 
     private mutating func select(_ address: UInt32, _ record: GrafPortRecord, _ heap: inout GuestHeap,

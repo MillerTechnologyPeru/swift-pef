@@ -92,12 +92,12 @@ import Testing
         #expect(guest.isBlack(65, 65) && guest.isBlack(74, 74) && !guest.isBlack(75, 75))
     }
 
-    @Test func offscreenWorldsAreOneBitOrThirtyTwo() {
+    @Test func offscreenWorldsHaveTheDepthsQuickDrawHas() {
         let guest = Guest()
         guest.start()
         guest.put([0, 0, 10, 10], at: guest.bounds)
-        #expect(Int16(truncatingIfNeeded: guest.call("NewGWorld", [guest.out, 8, guest.bounds, 0, 0, 0])) == -157)
-        for depth: UInt32 in [1, 32] {
+        #expect(Int16(truncatingIfNeeded: guest.call("NewGWorld", [guest.out, 3, guest.bounds, 0, 0, 0])) == -157)
+        for depth: UInt32 in [1, 2, 4, 8, 16, 32] {
             #expect(guest.call("NewGWorld", [guest.out, depth, guest.bounds, 0, 0, 0]) == 0)
             let pixMap = guest.long(guest.call("GetGWorldPixMap", [guest.long(guest.out)]))
             #expect(guest.words(pixMap + 32, 1) == [Int16(depth)])

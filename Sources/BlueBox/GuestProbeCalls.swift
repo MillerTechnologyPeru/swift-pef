@@ -102,9 +102,10 @@ struct GuestProbeCalls {
             let point = Point(v: Int16(truncatingIfNeeded: a[1] >> 16), h: int16(1))
             let angle = try rect(a[0], heap).angle(to: point)
             try heap.memory.write(GuestPortCodec.bytes(UInt16(bitPattern: angle)), at: a[2])
-        case "SlopeFromAngle", "AngleFromSlope":
-            // Graphite doesn't have these yet: they answer 0, so their lines are expected to differ.
-            frame.returnGPR = 0
+        case "SlopeFromAngle":
+            frame.returnGPR = UInt32(bitPattern: slope(fromAngle: Int16(truncatingIfNeeded: a[0])))
+        case "AngleFromSlope":
+            frame.returnGPR = UInt32(UInt16(bitPattern: angle(fromSlope: Int32(bitPattern: a[0]))))
         case "Fix2SmallFract": frame.returnGPR = UInt32(smallFract(fixed: Int32(bitPattern: a[0])))
         case "SmallFract2Fix": frame.returnGPR = a[0] & 0xFFFF
         case "RGB2CMY", "CMY2RGB", "RGB2HSL", "HSL2RGB", "RGB2HSV", "HSV2RGB":

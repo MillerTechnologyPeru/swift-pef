@@ -10,6 +10,7 @@ import Testing
         var written = memory
         let handled = GraphiteInputImports.dispatch(
             GuestImport(library: "InterfaceLib", symbol: name, symbolClass: .tVector), frame: &frame, input: input,
+            events: ClassicEventQueue(),
             writeGuest: { address, data in
                 for (index, byte) in data.enumerated() { written[address &+ UInt32(index)] = byte }
                 return true
@@ -30,6 +31,8 @@ import Testing
         input.buttons = 1
         #expect(call("Button", 0, input: input, memory: &memory) == 1)
         #expect(call("StillDown", 0, input: input, memory: &memory) == 1)
+        // KeyTranslate takes its key code in the second argument, 0 here: the A key.
+        #expect(call("KeyTranslate", 0x100, input: input, memory: &memory) == 0x61)
         #expect(call("NoSuchCall", 0, input: input, memory: &memory) == nil)
     }
 }

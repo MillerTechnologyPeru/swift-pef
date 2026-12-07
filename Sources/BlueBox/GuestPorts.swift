@@ -89,6 +89,20 @@ struct GuestPorts {
         return true
     }
 
+    /// OpenRgn and CloseRgn: starts or ends recording a region in the current port. Recording hides the
+    /// pen and ending it shows the pen, in the port's record too, which drawing reads the pen from. Ending
+    /// gives the region, empty when none was open; with no current port, there is nothing to record in.
+    mutating func recordRegion(opening: Bool, heap: inout GuestHeap) throws(MacError) -> Region {
+        guard current != 0 else { return Region() }
+        var record = try record(at: current, heap)
+        let port = try mirror(current, record, heap)
+        var region = Region()
+        if opening { port.beginRegion() } else { region = port.endRegion() ?? Region() }
+        port.store(in: &record)
+        try GuestPortCodec.write(record, at: current, &heap)
+        return region
+    }
+
     /// SetPort for a port made by another call (SetGWorld). Nil changes nothing.
     mutating func setPort(_ address: UInt32, heap: inout GuestHeap, thePort: UInt32?) throws(MacError) {
         guard address != 0 else { return }

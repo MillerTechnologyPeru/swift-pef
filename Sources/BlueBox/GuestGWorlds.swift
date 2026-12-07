@@ -322,7 +322,9 @@ enum GuestGWorlds {
         let mask = a[5] == 0 ? nil : try GuestRegionManager.load(a[5], &heap)
 
         if ports.current != 0, try GuestPortCodec.read(ports.current, heap).baseAddress == target.base {
+            // A hidden pen (HidePen, or a region or polygon being recorded) draws nothing, CopyBits included.
             return try ports.draw(on: screen, heap: &heap) { port in
+                guard port.isPenVisible else { return }
                 port.copyBits(from: from.pixels, sourceRect: sourceRect, destinationRect: destinationRect,
                               mode: mode, mask: mask)
             }

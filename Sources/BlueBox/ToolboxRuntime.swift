@@ -158,6 +158,21 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
+        if symbol.symbol == "OpenRgn" || symbol.symbol == "CloseRgn" {
+            heap.memory.clearFault()
+            do throws(MacError) {
+                let region = try ports.recordRegion(opening: symbol.symbol == "OpenRgn", heap: &heap)
+                if symbol.symbol == "CloseRgn" {
+                    let handle = withUnsafeBytes(of: frame.gpr) { $0.load(as: UInt32.self) }
+                    try GuestRegionManager.store(region, in: handle, &heap)
+                }
+            } catch {
+                // A refused access is the runner's fault to report.
+                heap.keepMemoryFault()
+            }
+            handledImportCount += 1
+            return true
+        }
         if GuestRegionManager.dispatch(symbol.symbol, frame: &frame, heap: &heap, port: quickDraw.currentPort) {
             handledImportCount += 1
             return true

@@ -5,7 +5,7 @@ import Graphite
 enum GuestMiscCalls {
     static let symbols: Set<String> = ["SecondsToDate", "OpenDeskAcc", "FSWrite", "FlushVol", "GetVRefNum",
                                        "UppercaseText", "LowercaseText", "UpperString", "GetLabel",
-                                       "HMGetBalloons"]
+                                       "HMGetBalloons", "HMIsBalloon", "GetDateTime"]
 
     private static func changeCase(_ byte: UInt8, upper: Bool) -> UInt8 {
         let character = MacRoman.decode([byte])
@@ -48,13 +48,16 @@ enum GuestMiscCalls {
                 guard length > 0 else { break }
                 let text = try heap.memory.read(a[0] &+ 1, count: length).map { Self.changeCase($0, upper: true) }
                 try heap.memory.write(text, at: a[0] &+ 1)
+            case "GetDateTime":
+                try heap.memory.write(GuestPortCodec.bytes(MacDate.now.classicSeconds), at: a[0])
             case "SecondsToDate":
                 // SecondsToDate(secs, d): a DateTimeRec is seven words.
                 let parts = MacDate(classicSeconds: a[0]).parts
                 let words = [parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second, parts.dayOfWeek]
                 try heap.memory.write(words.flatMap { GuestPortCodec.bytes(UInt16(bitPattern: $0)) }, at: a[1])
-            case "HMGetBalloons":
-                // Balloon help starts off, and there is no Help menu command here to turn it on.
+            case "HMGetBalloons", "HMIsBalloon":
+                // Balloon help starts off, and there is no Help menu command here to turn it on, so none
+                // is showing either.
                 frame.returnGPR = 0
             case "OpenDeskAcc":
                 // There are no desk accessories to open.

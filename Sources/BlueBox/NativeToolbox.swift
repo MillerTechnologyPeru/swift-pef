@@ -137,6 +137,8 @@ struct NativeToolbox {
 
     /// Called with the ticks a WaitNextEvent with nothing to report may sleep.
     mutating func onIdle(_ idle: @escaping (UInt32) -> Void) { runtime.idle = idle }
+    mutating func receive(_ input: HostInput) { runtime.receive(input) }
+    mutating func onWaitForInput(_ wait: @escaping () -> [HostInput]?) { runtime.waitForInput = wait }
 
     /// The guest routine the last call asked to have run, if it asked for one. The caller runs it, with the
     /// toolbox free to serve the routine's own calls, then calls `completeCallback`.

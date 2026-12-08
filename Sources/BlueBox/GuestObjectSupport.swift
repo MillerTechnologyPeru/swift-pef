@@ -50,6 +50,6 @@ struct GuestObjectSupport {
 extension GuestImport {
     /// Whether BlueBox offers a library imported weakly; the others resolve to zero, as absent.
     static func providesWeakLibrary(_ name: String) -> Bool {
-        name == GuestObjectSupport.library || name == GuestThreads.library
+        name == GuestObjectSupport.library || name == GuestThreads.library || name == GuestDragManager.library
     }
 }

@@ -12,6 +12,7 @@ struct GuestControls {
         "HiliteControl", "GetControlValue", "SetControlValue", "GetControlMinimum", "SetControlMinimum",
         "GetControlMaximum", "SetControlMaximum", "GetControlReference", "SetControlReference",
         "GetControlTitle", "SetControlTitle", "MoveControl", "SizeControl", "GetControlVariant", "Draw1Control",
+        "TestControl",
     ]
 
     /// Where a window's record holds its control list.
@@ -71,6 +72,11 @@ struct GuestControls {
                 let before = record
                 let control = Self.model(record)
                 switch symbol {
+                case "TestControl":
+                    // TestControl(control, point), the point passed by value, v high.
+                    let point = Point(v: Int16(truncatingIfNeeded: a[1] >> 16), h: short(1))
+                    frame.returnGPR = UInt32(Self.part(at: point, of: record).rawValue)
+                    return true
                 case "Draw1Control":
                     Self.draw(record, in: windows)
                     return true
@@ -190,6 +196,25 @@ struct GuestControls {
             guard heap.handleSize(handle) == Int32(bytes.count) else { throw .memoryFull }
         }
         try heap.memory.write(bytes, at: try heap.memory.load32(handle))
+    }
+
+    /// The part of a scroll bar a point of its window is on, where `PlatinumScrollBar` draws it: both arrows
+    /// together at the bar's end. A bar that is hidden, dimmed or has nothing to scroll has no parts.
+    static func part(at point: Point, of record: GuestControlRecord) -> ControlPart {
+        let bounds = record.bounds
+        guard record.isVisible, record.hilite < 254, record.maximum > record.minimum,
+              bounds.contains(point) else { return .none }
+        let isVertical = bounds.height >= bounds.width
+        let length = isVertical ? bounds.height : bounds.width
+        let along = isVertical ? Int(point.v) - Int(bounds.top) : Int(point.h) - Int(bounds.left)
+        if along >= length - 16 { return .downButton }
+        if along >= length - 31 { return .upButton }
+        let bar = PlatinumScrollBar(value: Int32(record.value), minimum: Int32(record.minimum),
+                                    maximum: Int32(record.maximum))
+        // A bar too short for a thumb has only its arrows.
+        guard let thumb = bar.thumbOffset(length: length) else { return .none }
+        if along < thumb { return .pageUp }
+        return along < thumb + 17 ? .thumb : .pageDown
     }
 
     /// Draws a visible control of a window that is shown.

@@ -1,4 +1,5 @@
 import CMORA
+import GraphiteEvents
 import PEFKit
 import Testing
 @testable import BlueBox
@@ -37,7 +38,7 @@ import Testing
 
     @Test func flushesOnlySelectedEventsBeforeStopEvent() {
         var runtime = ToolboxRuntime()
-        runtime.pendingEventKinds = [1, 4, 3, 1]
+        for kind: UInt16 in [1, 4, 3, 1] { runtime.events.post(ClassicEvent(what: kind)) }
         var frame = MORAInvocationFrame()
         withUnsafeMutableBytes(of: &frame.gpr) { bytes in
             let registers = bytes.bindMemory(to: UInt32.self)
@@ -45,23 +46,16 @@ import Testing
             registers[1] = 1 << 3
         }
         #expect(runtime.dispatch(symbol("FlushEvents"), frame: &frame))
-        #expect(runtime.pendingEventKinds == [4, 3, 1])
+        // The first mouseDown went; the keyDown stopped the flush before the second.
+        #expect([4, 3, 1].map { _ in runtime.events.next(mask: 0xFFFF)?.what } == [4, 3, 1])
+        for kind: UInt16 in [1, 4] { runtime.events.post(ClassicEvent(what: kind)) }
         withUnsafeMutableBytes(of: &frame.gpr) { bytes in
             let registers = bytes.bindMemory(to: UInt32.self)
             registers[0] = 0xFFFF
             registers[1] = 0
         }
         #expect(runtime.dispatch(symbol("FlushEvents"), frame: &frame))
-        #expect(runtime.pendingEventKinds.isEmpty)
-    }
-
-    @Test func preservesEventsGeneratedOutsideLowLevelQueue() {
-        var runtime = ToolboxRuntime()
-        runtime.pendingEventKinds = [1, 6, 8, 15, 23]
-        var frame = MORAInvocationFrame()
-        withUnsafeMutableBytes(of: &frame.gpr) { $0.bindMemory(to: UInt32.self)[0] = 0xFFFF }
-        #expect(runtime.dispatch(symbol("FlushEvents"), frame: &frame))
-        #expect(runtime.pendingEventKinds == [6, 8, 15, 23])
+        #expect(runtime.events.next(mask: 0xFFFF) == nil)
     }
 
     @Test func rejectsUnknownLibrariesSymbolsAndDataImports() {

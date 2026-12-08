@@ -1,5 +1,6 @@
 import CMORA
 import Graphite
+import GraphiteEvents
 
 struct ToolboxMemoryFault: Error, Equatable {
     let address: UInt32
@@ -14,7 +15,7 @@ private struct GuestResourceKey: Hashable {
 
 /// Per-fragment Toolbox state. Guest pointers are never treated as host pointers.
 struct ToolboxRuntime {
-    private let ticks: () -> UInt32
+    let ticks: () -> UInt32
     /// Keyboard and mouse state: nothing is pressed until a host reports input.
     let input = InputState()
     let quickDraw: QuickDraw
@@ -47,6 +48,8 @@ struct ToolboxRuntime {
     /// The file number of the application's own resource file (CurApRefNum), 0 when it has none.
     private var applicationReference: Int16 = 0
     private var resourceHandles: [GuestResourceKey: UInt32] = [:]
+    /// The System file's keyboard layout, once asked for.
+    private var keyboardLayoutHandle: UInt32 = 0
     /// The in-memory map handle the guest sees for each open resource file, by file number.
     private var mapHandles: [Int16: UInt32] = [:]
     /// The Device Manager's unit table, with no drivers open.
@@ -76,7 +79,10 @@ struct ToolboxRuntime {
 
 
     /// Low-level event kinds in chronological order; host input delivery is still pending.
-    var pendingEventKinds: [UInt16] = []
+    /// The Operating System's queue: the mouse and key events the host's input made.
+    let events = ClassicEventQueue()
+    /// Waits for more of the host's input, for a call that follows the mouse. Nil when none can come.
+    var waitForInput: () -> [HostInput]? = { nil }
 
     /// Called with the ticks WaitNextEvent was told it may sleep; the host decides whether to.
     var idle: (UInt32) -> Void = { _ in }
@@ -154,7 +160,14 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
-        if GraphiteInputImports.dispatch(symbol, frame: &frame, input: input, writeGuest: writeGuest) {
+        // These follow the mouse until the button is released, so they take input while they run.
+        if symbol.symbol == "DragWindow" || symbol.symbol == "TrackGoAway" {
+            while input.buttonDown, let more = waitForInput() {
+                for event in more { receive(event) }
+            }
+        }
+        if GraphiteInputImports.dispatch(symbol, frame: &frame, input: input, events: events,
+                                         writeGuest: writeGuest) {
             handledImportCount += 1
             return true
         }
@@ -245,7 +258,19 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return false
         }
-        if ports.dispatch(symbol.symbol, frame: &frame, heap: &heap,
+        var portCall = symbol.symbol
+        if portCall == "GetMouse", ports.current != 0 {
+            // The mouse in the current port's coordinates.
+            let address = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            heap.memory.clearFault()
+            do throws(MacError) {
+                try heap.memory.write(GuestPortCodec.bytes(input.mouse), at: address)
+                portCall = "GlobalToLocal"
+            } catch {
+                heap.keepMemoryFault()
+            }
+        }
+        if ports.dispatch(portCall, frame: &frame, heap: &heap,
                           thePort: globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength }) {
             quickDraw.currentPort = ports.currentPort
             handledImportCount += 1
@@ -459,6 +484,11 @@ struct ToolboxRuntime {
             } catch {
                 lastResourceError = error.code
                 frame.returnGPR = 0
+                // The U.S. layout is the System file's, which isn't open; a program reads it to type with.
+                if symbol.symbol == "GetResource", FourCharCode(a[0]) == "KCHR", Int16(truncatingIfNeeded: a[1]) == 0 {
+                    frame.returnGPR = keyboardLayout()
+                    if frame.returnGPR != 0 { lastResourceError = 0 }
+                }
             }
         case "GetIndPattern":
             // GetIndPattern(pattern *, patListID, index): the index-th (from 1) pattern of a 'PAT#' resource.
@@ -1077,6 +1107,9 @@ struct ToolboxRuntime {
         case "SysBeep":
             // No sound is made: BlueBox has no speaker to drive.
             break
+        case "ObscureCursor":
+            // Hidden until the mouse moves: BlueBox draws no cursor of the guest's.
+            break
         case "InitCursor":
             quickDraw.cursor.initialize()
         case "HideCursor":
@@ -1088,7 +1121,7 @@ struct ToolboxRuntime {
                 let registers = bytes.bindMemory(to: UInt32.self)
                 return (UInt16(truncatingIfNeeded: registers[0]), UInt16(truncatingIfNeeded: registers[1]))
             }
-            flushEvents(whichMask: masks.0, stopMask: masks.1)
+            events.flush(mask: masks.0, stopMask: masks.1)
         default:
             return false
         }
@@ -1325,6 +1358,22 @@ struct ToolboxRuntime {
         if !bytes.isEmpty { try heap.memory.write(bytes, at: try heap.memory.load32(handle)) }
     }
 
+    /// A handle holding the U.S. layout's 'KCHR', 0 without room for it.
+    private mutating func keyboardLayout() -> UInt32 {
+        if keyboardLayoutHandle != 0 { return keyboardLayoutHandle }
+        let bytes = HostKeys.keyboardResource
+        let handle = heap.newHandle(size: Int32(bytes.count), clear: false)
+        guard handle != 0 else { return 0 }
+        do throws(MacError) {
+            try heap.memory.write(bytes, at: try heap.memory.load32(handle))
+        } catch {
+            heap.keepMemoryFault()
+            return 0
+        }
+        keyboardLayoutHandle = handle
+        return handle
+    }
+
     /// Load the built-in fallback once per fragment; resource and host font loading are separate.
     /// https://dev.os9.ca/techpubs/mac/Text/Text-277.html
     private mutating func initializeFonts() -> FontRegistry {
@@ -1334,22 +1383,6 @@ struct ToolboxRuntime {
         GuestResourceFonts.register(from: resourceChain, into: registry)
         fonts = registry
         return registry
-    }
-
-    /// Apple's FlushEvents scans up to the first stop-mask event, preserving that event and its tail.
-    /// https://dev.os9.ca/techpubs/mac/Toolbox/Toolbox-56.html
-    private mutating func flushEvents(whichMask: UInt16, stopMask: UInt16) {
-        var stopped = false
-        pendingEventKinds.removeAll { kind in
-            // Update, activate and OS events are generated outside the low-level queue.
-            guard !stopped, kind < 16, kind != 6, kind != 8, kind != 15 else { return false }
-            let mask = UInt16(1) << kind
-            if stopMask & mask != 0 {
-                stopped = true
-                return false
-            }
-            return whichMask & mask != 0
-        }
     }
 }
 
@@ -1466,18 +1499,21 @@ extension ToolboxRuntime {
         frame.returnGPR = 0
         switch name {
         case "GetNextEvent", "EventAvail", "WaitNextEvent", "OSEventAvail":
-            // No host feeds mouse or keys yet, so only the launch event, activate, update and null events
-            // come, and WaitNextEvent's mouse region reports nothing.
+            // WaitNextEvent's mouse region reports nothing.
             let mask = UInt16(truncatingIfNeeded: a[0])
-            // OSEventAvail sees only the Operating System's queue: none of the events there are here.
+            // OSEventAvail sees only the Operating System's queue.
             let isQueueOnly = name == "OSEventAvail"
             let launch = !isQueueOnly && launchEventAvailable && mask & 0x0400 != 0
             // activateEvt and updateEvt, whose message is the window. Activation is told before drawing.
             let activation = !isQueueOnly && !launch && mask & 0x0100 != 0
                 ? windows?.activateEvent(removing: name != "EventAvail") : nil
-            let update = !isQueueOnly && !launch && activation == nil && mask & 0x0040 != 0
+            // Mouse and key events come before drawing.
+            let queued = !launch && activation == nil
+                ? events.next(mask: mask & ~0x0400, remove: name != "EventAvail" && !isQueueOnly) : nil
+            let update = !isQueueOnly && !launch && activation == nil && queued == nil && mask & 0x0040 != 0
                 ? windows?.windowNeedingUpdate : nil
             let where_ = GuestPortCodec.bytes(input.mouse)
+            func half(_ value: UInt16) -> [UInt8] { [UInt8(value >> 8), UInt8(truncatingIfNeeded: value)] }
             let record: [UInt8]
             if launch {
                 record = [0, 23] + Coding.word(AppleEvent.Core.eventClass.rawValue) + Coding.word(ticks())
@@ -1485,18 +1521,21 @@ extension ToolboxRuntime {
             } else if let activation {
                 // modifiers' activeFlag says which way.
                 record = [0, 8] + Coding.word(activation.window) + Coding.word(ticks()) + where_
-                    + [0, activation.isActive ? 1 : 0]
+                    + half(eventModifiers | (activation.isActive ? 1 : 0))
+            } else if let queued {
+                record = half(queued.what) + Coding.word(queued.message) + Coding.word(queued.when)
+                    + GuestPortCodec.bytes(queued.where_) + half(queued.modifiers)
             } else if let update {
-                record = [0, 6] + Coding.word(update) + Coding.word(ticks()) + where_ + [0, 0]
+                record = [0, 6] + Coding.word(update) + Coding.word(ticks()) + where_ + half(eventModifiers)
             } else {
-                record = [0, 0] + Coding.word(0) + Coding.word(ticks()) + where_ + [0, 0]
+                record = [0, 0] + Coding.word(0) + Coding.word(ticks()) + where_ + half(eventModifiers)
             }
             try Coding.write(a[1], bytes: record, using: write)
             if launch, name != "EventAvail" {
                 launchEventAvailable = false
                 deliveredAppleEventRecord = record
             }
-            let hasEvent = launch || activation != nil || update != nil
+            let hasEvent = launch || activation != nil || queued != nil || update != nil
             frame.returnGPR = hasEvent ? 1 : 0
             // With nothing to report, WaitNextEvent gives the time away.
             if name == "WaitNextEvent", !hasEvent { idle(a[2]) }

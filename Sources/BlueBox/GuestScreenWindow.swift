@@ -7,8 +7,8 @@ import Graphite
 /// needs SDL to build nor to run without a window. The window is the program's frontmost window: its
 /// content at its own size under its title, with the desktop's own frame around it, and none until the
 /// program shows one. Asked to by the environment, it is the whole of the guest's screen, its desktop,
-/// instead. On a Wayland session it is a Wayland window, not an X one. Its mouse and keyboard don't reach the guest yet; closing it is
-/// noticed.
+/// instead. On a Wayland session it is a Wayland window, not an X one. Its left button, pointer and keys are
+/// collected for the guest, and closing it is noticed.
 final class GuestScreenWindow {
     /// What the window shows, which `BLUEBOX_DESKTOP` chooses.
     enum Presentation: Equatable {
@@ -72,6 +72,8 @@ final class GuestScreenWindow {
     private var nextFrame = ContinuousClock.now
     /// Whether the user has asked to close the window.
     private(set) var isClosed = false
+    /// The mouse and key input not yet taken.
+    private var pending: [HostInput] = []
 
     /// `screen` must stay mapped for as long as the window lives. A window for the program's own stays
     /// hidden until `refresh` is given one of them, and `title` is only its name until then.
@@ -129,6 +131,28 @@ final class GuestScreenWindow {
         self.presentation = presentation
     }
 
+    /// Collects the window's input and notices a request to close it.
+    func poll() {
+        // SDL_Event is at most 56 bytes and starts with its type; SDL_QUIT is 0x100.
+        var event = [UInt64](repeating: 0, count: 8)
+        // The renderer's logical size makes the mouse's place one within the part of the screen shown.
+        let origin = source.isEmpty ? Point.zero : Point(v: Int16(source[1]), h: Int16(source[0]))
+        event.withUnsafeMutableBytes {
+            while pollEvent($0.baseAddress!) != 0 {
+                if $0.load(as: UInt32.self) == 0x100 { isClosed = true }
+                pending += HostKeys.input(sdlEvent: UnsafeRawBufferPointer($0), origin: origin)
+            }
+        }
+    }
+
+    /// The input collected since the last time.
+    func takeInput() -> [HostInput] {
+        defer { pending = [] }
+        return pending
+    }
+
+    var hasInput: Bool { !pending.isEmpty }
+
     /// Handles the window's events and shows the screen if it has changed, at most 30 times a second
     /// unless `force` is set. The program calls this between the guest's Toolbox calls. `front` is the
     /// program's frontmost window.
@@ -136,13 +160,7 @@ final class GuestScreenWindow {
         guard force || ContinuousClock.now >= nextFrame else { return }
         // Counted from when this finishes, so a slow frame can't make every call draw one.
         defer { nextFrame = ContinuousClock.now + .milliseconds(33) }
-        // SDL_Event is at most 56 bytes and starts with its type; only SDL_QUIT (0x100) is acted on.
-        var event = [UInt64](repeating: 0, count: 8)
-        event.withUnsafeMutableBytes {
-            while pollEvent($0.baseAddress!) != 0 {
-                if $0.load(as: UInt32.self) == 0x100 { isClosed = true }
-            }
-        }
+        poll()
         var force = force
         if presentation == .application, let front, follow(front) { force = true }
         let count = rowBytes * height

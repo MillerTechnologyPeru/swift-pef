@@ -25,7 +25,7 @@ the stack and TOC, and executes through PPC32Core with checked memory and an ins
 It reports unsupported imports by library and symbol, illegal opcodes, and memory faults.
 The initial InterfaceLib dispatcher bridges `TickCount`, `GetDblTime`, `GetCaretTime`,
 `InitCursor`, `HideCursor`, and `ShowCursor` to Graphite and handles `FlushEvents` against
-per-run queue state. Host input delivery and cursor presentation remain pending.
+per-run queue state. Cursor presentation remains pending.
 `InitGraf` initializes packed guest QuickDraw globals, including the `qd` data import, and
 Graphite shares a guest-backed 640×480 screen of 32-bit pixels. Guest destinations are checked
 before host writes; invalid or read-only pointers produce memory-fault diagnostics.
@@ -83,7 +83,7 @@ and the installed refcon, sharing the caller's execution budget. A synthetic PEF
 path and a Toolbox call from inside the handler. Unfactored lists support creation, insertion,
 replacement, counting, copied item lookup, and deletion through Graphite. Empty record creation
 is also supported. Factored arrays, keyed record mutation, sending to other programs, sleeping
-event waits, and host input remain pending; `evnt` stays unadvertised.
+and event waits remain pending; `evnt` stays unadvertised.
 `NewRoutineDescriptor`, `DisposeRoutineDescriptor`, and `GetCurrentISA` support prepared
 PowerPC callbacks. Callback invocation decodes version-seven, single-record descriptors as
 well as raw TVectors. Other architectures, relative/unprepared records, selector dispatch,
@@ -127,8 +127,8 @@ the current port, into the 32-bit 640x480 screen or a 1-bit or 32-bit bitmap in 
 through SDL2 loaded at run time: its content, as far as it is on the guest's screen, in a desktop window of
 that size and title, a Wayland one on a Wayland session. The program's other windows and its menu bar
 aren't shown. The whole guest screen is off by default: the environment variable `BLUEBOX_DESKTOP=1` shows
-it in a window instead, and `BLUEBOX_DESKTOP=fullscreen` scales it to the display. The window only shows:
-mouse and keyboard input don't reach the program.
+it in a window instead, and `BLUEBOX_DESKTOP=fullscreen` scales it to the display. Its mouse and keys
+reach the program, as below.
 [Examples/HelloWorld](Examples/HelloWorld) is a program that runs this way on an iBook G4.
 
 For [BigClock](https://github.com/geerlingguy/BigClock-Classic), `NewCWindow` makes a color port over
@@ -136,11 +136,15 @@ the screen, and `NewGWorld`, `SetGWorld`, `GetGWorldPixMap` and `CopyBits` work 
 The main device says it is a color device, though Gestalt still reports the original QuickDraw and the
 color calls serve only the eight old colors.
 Menus are made, listed in the bar and answer `MenuKey`, but don't drop down. `FindWindow`,
-`DragWindow` and `TrackGoAway` answer for a released mouse. Event calls deliver the launch event,
-activate, update and null events, and a `WaitNextEvent` with nothing to report sleeps on PPC32.
+Event calls deliver the launch event, activate, mouse, key, update and null events, and a `WaitNextEvent`
+with nothing to report sleeps on PPC32. `--window` passes the left button, the pointer and the keys to the
+guest, typed in the U.S. layout, with the GUI key as Command. `keyUp` isn't queued, as by default on a Mac.
+`Button`, `StillDown`, `WaitMouseUp`, `GetMouse`, `GetKeys` and `KeyTranslate` answer from that input, and
+`DragWindow` and `TrackGoAway` follow the button until it is released, without drawing as they do. The
+System file's U.S. 'KCHR' resource is made up for programs that read it.
 `SecondsToDate`, `FSWrite`, `FlushVol` and `GetVRefNum` are served; `OpenDeskAcc` opens nothing.
-BigClock draws its clock and date and then waits: with no input, it ends at the instruction limit or,
-on PPC32, when the window is closed. None of these calls have been compared with Mac OS 9.2.2.
+BigClock draws its clock and date and then waits, until the instruction limit or, on PPC32, until the
+window is closed. None of these calls have been compared with Mac OS 9.2.2.
 
 `ShowWindow`, `SelectWindow`, `HideWindow`, `DisposeWindow` and a new visible window leave activate events
 as Mac OS 9.2.2 did (Graphite's ReferenceTests/Retro68, `ActivateEventCapture.c`): the window going inactive
@@ -159,7 +163,8 @@ itself to send itself a new-document event.
 
 That window shows its frame, title, scroll bars and grow box, and little inside: a few rules and a title
 line, with `PlotIconID` accepted without drawing, so no icons. It draws as the active window, through
-the `ShowHide` exception above. No mouse or keys reach it, so it can't be typed into.
+the `ShowHide` exception above. It can be typed into. Clicking in its text or scroll bars does not work yet:
+BBEdit puts up an error alert, whose `GetNewDialog` isn't served, so the run stops there.
 
 Scroll bars are the only controls served. Each is a record in guest memory laid out as Mac OS 9.2.2's, in its
 window's control list, and the value and range calls change it as they did there. There is no tracking or

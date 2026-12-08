@@ -107,6 +107,7 @@ struct BlueBoxCommand: ParsableCommand {
                 }
                 if let callback = toolbox.takeCallback(), !run(callback, for: &frame, memory) { return false }
                 screenWindow?.refresh(front: toolbox.runtime.shownWindow)
+                for input in screenWindow?.takeInput() ?? [] { toolbox.receive(input) }
                 // Nothing tells the program its window went away, so the run ends here.
                 if screenWindow?.isClosed == true { return false }
                 if traceImports { print("  -> \(hex(frame.returnGPR))") }
@@ -141,8 +142,21 @@ struct BlueBoxCommand: ParsableCommand {
                     toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file],
                                             image: image, name: fragmentName)
                     loadedImage = image
-                    // A tick is about a sixtieth of a second. Capped so the window stays answered.
-                    toolbox.onIdle { ticks in usleep(min(ticks, 30) * 16_626) }
+                    // A tick is about a sixtieth of a second. Capped so the window stays answered, and cut
+                    // short by the window's input.
+                    toolbox.onIdle { ticks in
+                        for _ in 0 ..< min(ticks, 30) {
+                            screenWindow?.poll()
+                            if screenWindow?.hasInput == true { return }
+                            usleep(16_626)
+                        }
+                    }
+                    toolbox.onWaitForInput {
+                        guard let screenWindow, !screenWindow.isClosed else { return nil }
+                        usleep(10_000)
+                        screenWindow.poll()
+                        return screenWindow.takeInput()
+                    }
                 }) { serve($0, &$1, $2) }
             }
             if let windowError { throw windowError }

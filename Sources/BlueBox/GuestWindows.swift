@@ -45,6 +45,19 @@ final class GuestWindows {
     /// Manager's regions are always up to date.
     func isDefinitionProcedure(_ address: UInt32) -> Bool { address != 0 && address == definition?.code }
 
+    /// The window definition's wCalcRgns, which a program sends to find how much a window's frame takes around
+    /// its content: BBEdit makes an invisible window of each kind and reads its regions back. The structure
+    /// and content regions are made for the variant, around the window's content, as they are when it's shown.
+    func calculateRegions(of address: UInt32, variant: Int16, _ heap: inout GuestHeap) throws(MacError) {
+        guard let entry = entries[address], let definition = ClassicWindowDefinition(procID: variant) else { return }
+        let record = try self.record(at: address, heap)
+        let kind = definition.kind(goAway: record.hasGoAway)
+        let content = entry.window.uncollapsedContentBounds
+        let structure = definition.structureBounds(around: content, of: kind)
+        try GuestRegionManager.store(Region(rect: structure), in: record.structureRegion, &heap)
+        try GuestRegionManager.store(Region(rect: content), in: record.contentRegion, &heap)
+    }
+
     private func definitionHandle(_ heap: inout GuestHeap) throws(MacError) -> UInt32 {
         if let definition { return definition.handle }
         let handle = heap.newHandle(size: 4, clear: true)

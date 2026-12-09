@@ -119,6 +119,22 @@ import Testing
         #expect(guest.call("FrontWindow") == second)
     }
 
+    /// BBEdit makes an invisible window and sends the window definition wCalcRgns to learn how big the frame is.
+    @Test func calcRgnsFillsTheRegionsOfAnInvisibleWindow() throws {
+        let guest = Guest()
+        guest.start()
+        let window = guest.newWindow([60, 40, 160, 240], "Probe", storage: guest.storage, visible: false)
+        let record = try guest.record(window)
+        #expect(guest.box(record.structureRegion) == [0, 0, 0, 0])
+        guest.call("CallUniversalProc", [guest.block(record.definitionProc), 0x3BB0, 0, window, 2, 0])
+        let after = try guest.record(window)
+        #expect(guest.box(after.structureRegion) == [38, 34, 167, 247])
+        #expect(guest.box(after.contentRegion) == [60, 40, 160, 240])
+        // The frame of a variant with no title bar is thinner.
+        guest.call("CallUniversalProc", [guest.block(record.definitionProc), 0x3BB0, 2, window, 2, 0])
+        #expect(guest.box(try guest.record(window).structureRegion) == [59, 39, 161, 241])
+    }
+
     @Test func titlesMovesAndUpdatesAWindow() throws {
         let guest = Guest()
         guest.start()

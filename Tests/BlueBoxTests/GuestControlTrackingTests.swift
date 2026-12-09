@@ -43,6 +43,35 @@ import Testing
         #expect(guest.runtime.takeAppleEventCallback() == nil && polls.isEmpty)
     }
 
+    /// The part held down is drawn darker while the button is down, and the bar is as it was after.
+    @Test func aPressedArrowIsDarkerUntilTheButtonIsUp() throws {
+        let guest = try Guest()
+        let control = bar(guest)
+        let screen = try #require(guest.runtime.screen)
+        func light(_ value: UInt32) -> UInt32 { (value >> 16 & 0xFF) + (value >> 8 & 0xFF) + (value & 0xFF) }
+        // The lightest pixel of the down arrow, so that darkening shows.
+        let candidates = (86 ... 98).flatMap { v in (1 ... 14).map { global(Int16(v), Int16($0)) } }
+        let spot = try #require(candidates.max { light(screen.value(at: $0) ?? 0) < light(screen.value(at: $1) ?? 0) })
+        let before = try #require(screen.value(at: spot))
+        #expect(light(before) > 0)
+        guest.runtime.receive(.mouseButton(global(90, 8), down: true))
+        var duringPress: UInt32?
+        var polls = 0
+        guest.runtime.waitForInput = {
+            polls += 1
+            duringPress = screen.value(at: spot)
+            return polls == 1 ? [] : [.mouseButton(global(90, 8), down: false)]
+        }
+        guest.call("TrackControl", [control, 90 << 16 | 8, 0x5000])
+        for _ in 0 ..< 4 {
+            _ = guest.runtime.takeAppleEventCallback()
+            if finish(guest) != nil { break }
+        }
+        let during = try #require(duringPress)
+        #expect(light(during) < light(before))
+        #expect(screen.value(at: spot) == before)
+    }
+
     @Test func releasingOffThePartAnswersZero() {
         let guest = try! Guest()
         let control = bar(guest)

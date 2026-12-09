@@ -83,6 +83,9 @@ struct ToolboxRuntime {
     /// Low-level event kinds in chronological order; host input delivery is still pending.
     /// The Operating System's queue: the mouse and key events the host's input made.
     let events = ClassicEventQueue()
+    /// HiliteColor: what a highlighted InvertRect shows, a color nothing has captured Mac OS 9.2.2 choosing but
+    /// Graphite's color ports begin with: 0xCCCC, 0xCCCC, 0xFFFF.
+    var highlightColor = RGBColor(red: 0xCCCC, green: 0xCCCC, blue: 0xFFFF)
     /// The HiliteMode low-memory byte, kept for the program to read back.
     private var hiliteMode: UInt8 = 0xFF
     /// Waits for more of the host's input, for a call that follows the mouse. Nil when none can come.
@@ -277,7 +280,8 @@ struct ToolboxRuntime {
         if GuestDrawing.symbols.contains(symbol.symbol) {
             guard let screen,
                   GuestDrawing.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports,
-                                        screen: screen, fonts: initializeFonts()) else { return false }
+                                        screen: screen, fonts: initializeFonts(),
+                                        highlight: hiliteMode & 0x80 == 0 ? highlightColor : nil) else { return false }
             handledImportCount += 1
             return true
         }
@@ -622,8 +626,16 @@ struct ToolboxRuntime {
         case "LMGetHiliteMode":
             frame.returnGPR = UInt32(hiliteMode)
         case "LMSetHiliteMode":
-            // The highlight colour isn't served: InvertRect inverts whatever this says.
+            // With bit 7 clear, InvertRect and InvertRgn swap the background and the highlight color instead.
             hiliteMode = UInt8(truncatingIfNeeded: frame.gpr.0)
+        case "HiliteColor":
+            // HiliteColor(color): the highlight color, from three words. The port's own isn't kept apart.
+            guard let readGuest, let bytes = readGuest(frame.gpr.0, 6), bytes.count == 6 else {
+                guestMemoryFault = ToolboxMemoryFault(address: frame.gpr.0, write: false)
+                return false
+            }
+            func word(_ index: Int) -> UInt16 { UInt16(bytes[index]) << 8 | UInt16(bytes[index + 1]) }
+            highlightColor = RGBColor(red: word(0), green: word(2), blue: word(4))
         case "LMGetResLoad":
             // LMGetResLoad: what SetResLoad last set.
             frame.returnGPR = resourceChain.loadsResources ? 1 : 0

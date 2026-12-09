@@ -29,6 +29,15 @@ final class GuestWindows {
     /// Whether an address is a window this made.
     func contains(_ address: UInt32) -> Bool { entries[address] != nil }
 
+    /// A window's content, which a grow starts from.
+    func content(of address: UInt32) -> Rect? { entries[address]?.window.uncollapsedContentBounds }
+
+    /// The size GrowWindow gives a content dragged from `start` to `end`, held between the limits.
+    static func grownSize(of content: Rect, from start: Point, to end: Point, limit: Rect) -> (width: Int, height: Int) {
+        (max(Int(limit.left), min(Int(limit.right), content.width + Int(end.h) - Int(start.h))),
+         max(Int(limit.top), min(Int(limit.bottom), content.height + Int(end.v) - Int(start.v))))
+    }
+
     private let manager: WindowManager
     /// The screen's pixels, if the machine has any.
     let screen: PixelBuffer?
@@ -242,8 +251,7 @@ final class GuestWindows {
                     end = Point(v: min(end.v, screen.bottom - 1), h: min(end.h, screen.right - 1))
                     let limit = try Self.rect(at: a[2], heap)
                     let content = window.uncollapsedContentBounds
-                    let width = max(Int(limit.left), min(Int(limit.right), content.width + Int(end.h) - Int(start.h)))
-                    let height = max(Int(limit.top), min(Int(limit.bottom), content.height + Int(end.v) - Int(start.v)))
+                    let (width, height) = Self.grownSize(of: content, from: start, to: end, limit: limit)
                     frame.returnGPR = (width, height) == (content.width, content.height) ? 0
                         : UInt32(truncatingIfNeeded: height) << 16 | UInt32(truncatingIfNeeded: width) & 0xFFFF
                 case "TrackGoAway":

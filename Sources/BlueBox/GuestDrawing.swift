@@ -26,7 +26,8 @@ enum GuestDrawing {
 
     /// Returns false for a drawing call with no port it can draw with.
     static func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
-                         ports: inout GuestPorts, screen: PixelBuffer, fonts: FontRegistry) -> Bool {
+                         ports: inout GuestPorts, screen: PixelBuffer, fonts: FontRegistry,
+                         highlight: RGBColor? = nil) -> Bool {
         let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(5)) }
         heap.memory.clearFault()
         do throws(MacError) {
@@ -55,9 +56,14 @@ enum GuestDrawing {
                 case "Line": port.line(dh: h, dv: v)
                 case "DrawChar", "DrawString", "DrawText": port.drawText(macRoman: text, fonts: fonts)
                 default:
-                    if let regionShape { port.perform(regionShape, region: region) }
+                    if let regionShape {
+                        if regionShape == .invert, let highlight { Self.highlight(region, as: highlight, in: port) }
+                        else { port.perform(regionShape, region: region) }
+                    }
                     guard let shape else { return }
-                    if shape.isOval {
+                    if shape.operation == .invert, !shape.isOval, let highlight {
+                        Self.highlight(Region(rect: rect), as: highlight, in: port)
+                    } else if shape.isOval {
                         port.perform(shape.operation, oval: rect)
                     } else {
                         port.perform(shape.operation, rect: rect)
@@ -117,6 +123,25 @@ enum GuestDrawing {
     }
 
     /// SetRect, OffsetRect and InsetRect, which need no port.
+    /// InvertRect and InvertRgn with the highlight bit of HiliteMode clear: the pixels of the port's background
+    /// color become the highlight color, and the highlight color becomes the background; the rest stay.
+    /// Only where drawing lands, as inverting does.
+    static func highlight(_ shape: Region, as color: RGBColor, in port: Port) {
+        guard let pixels = port.pixels, port.pen.visibility >= 0 else { return }
+        // Colors are compared, not stored values: a pixel's high byte is whatever the host put there.
+        let back = port.backColor
+        for rect in shape.intersection(port.drawableRegion).rectangles {
+            for v in rect.top ..< rect.bottom {
+                for h in rect.left ..< rect.right {
+                    let point = Point(v: v, h: h)
+                    guard let existing = pixels.color(at: point) else { continue }
+                    if existing == back { pixels.setColor(color, at: point) }
+                    else if existing == color { pixels.setColor(back, at: point) }
+                }
+            }
+        }
+    }
+
     private static func change(_ symbol: String, _ a: [UInt32], _ heap: inout GuestHeap) throws(MacError) {
         func int16(_ value: UInt32) -> Int16 { Int16(truncatingIfNeeded: value) }
         let result: Rect

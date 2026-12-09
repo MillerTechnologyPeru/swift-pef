@@ -66,6 +66,16 @@ import Testing
         #expect(seen.count == 2)
     }
 
+    @Test func invalMenuBarDrawsTheBarAtTheNextEventCall() throws {
+        var (runtime, frame) = try makeRuntime()
+        let manager = try #require(runtime.menuManager)
+        #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: "InvalMenuBar", symbolClass: .tVector),
+                                 frame: &frame))
+        #expect(manager.needsDraw)
+        manager.draw(fonts: nil)
+        #expect(!manager.needsDraw)
+    }
+
     private final class Seen: @unchecked Sendable {
         private(set) var count = 0
         func add(_: GuestMenuSnapshot) { count += 1 }

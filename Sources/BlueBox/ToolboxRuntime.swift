@@ -81,6 +81,8 @@ struct ToolboxRuntime {
     /// Low-level event kinds in chronological order; host input delivery is still pending.
     /// The Operating System's queue: the mouse and key events the host's input made.
     let events = ClassicEventQueue()
+    /// The HiliteMode low-memory byte, kept for the program to read back.
+    private var hiliteMode: UInt8 = 0xFF
     /// Waits for more of the host's input, for a call that follows the mouse. Nil when none can come.
     var waitForInput: () -> [HostInput]? = { nil }
 
@@ -149,6 +151,11 @@ struct ToolboxRuntime {
         }
         if symbol.library == GuestThreads.library {
             guard GuestThreads.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        if symbol.library == GuestDragManager.library {
+            guard GuestDragManager.dispatch(symbol.symbol, frame: &frame) else { return false }
             handledImportCount += 1
             return true
         }
@@ -590,6 +597,11 @@ struct ToolboxRuntime {
                 currentA5 = world
             }
             frame.returnGPR = currentA5 ?? 0
+        case "LMGetHiliteMode":
+            frame.returnGPR = UInt32(hiliteMode)
+        case "LMSetHiliteMode":
+            // The highlight colour isn't served: InvertRect inverts whatever this says.
+            hiliteMode = UInt8(truncatingIfNeeded: frame.gpr.0)
         case "LMGetResLoad":
             // LMGetResLoad: what SetResLoad last set.
             frame.returnGPR = resourceChain.loadsResources ? 1 : 0

@@ -162,7 +162,8 @@ object specifiers and Apple events keep their data in Mac OS 9.2.2's layout, whi
 itself to send itself a new-document event.
 
 That window shows its frame, title, scroll bars and grow box, and little inside: a few rules and a title
-line, with `PlotIconID` accepted without drawing, so no icons. It draws as the active window, through
+line, with `PlotIconID` drawing the program's icon resources (the large one if the rectangle holds 32 pixels, else the small),
+centered whatever the alignment and half way to white when disabled; none of that is compared with Mac OS 9.2.2. It draws as the active window, through
 the `ShowHide` exception above. It can be typed into, and clicking and dragging in its text move the cursor
 and select, the selection shown inverted: BBEdit asks for neither `HiliteColor` nor a cleared HiliteMode in what has been traced, so it
 asks for no highlight color. A program that does (`HiliteColor`, then HiliteMode's bit 7 cleared with `LMSetHiliteMode`) gets its

@@ -144,7 +144,7 @@ struct NativeToolbox {
     /// toolbox free to serve the routine's own calls, then calls `completeCallback`.
     mutating func takeCallback() -> GuestPPCInvocation? { runtime.takeAppleEventCallback() }
 
-    mutating func completeCallback(memory: NativeGuestMemory) {
+    mutating func completeCallback(memory: NativeGuestMemory) -> UInt32? {
         runtime.completeAppleEventCallback(read: { memory.read(at: $0, count: $1) },
                                            write: { memory.write(at: $0, bytes: $1) })
     }

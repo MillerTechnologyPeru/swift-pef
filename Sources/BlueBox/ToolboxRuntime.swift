@@ -1032,6 +1032,15 @@ struct ToolboxRuntime {
             // A trap the table made an address for is served here; any other pointer is a routine of the guest's
             // own, which the runner calls with the registers after the procInfo (CallUniversalProc only).
             if windows?.isDefinitionProcedure(a[0]) == true {
+                // CallUniversalProc(definition, procInfo, variant, window, message, param): wCalcRgns is 2.
+                if a[4] & 0xFFFF == 2 {
+                    do throws(MacError) {
+                        try windows?.calculateRegions(of: a[3], variant: Int16(truncatingIfNeeded: a[2]), &heap)
+                    } catch {
+                        frame.returnGPR = UInt32(bitPattern: error.code)
+                        break
+                    }
+                }
                 frame.returnGPR = 0
             } else if controls.isDefinitionProcedure(a[0], heap) {
                 // CallUniversalProc(definition, procInfo, variant, control, message, param). Of the messages
@@ -1553,6 +1562,7 @@ extension ToolboxRuntime {
         frame.returnGPR = 0
         switch name {
         case "GetNextEvent", "EventAvail", "WaitNextEvent", "OSEventAvail":
+            if menuManager?.needsDraw == true { menuManager?.draw(fonts: initializeFonts()) }
             publishMenus()
             deliverMenuChoice()
             // WaitNextEvent's mouse region reports nothing.

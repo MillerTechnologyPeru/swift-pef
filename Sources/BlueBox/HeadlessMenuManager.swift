@@ -22,6 +22,8 @@ final class HeadlessMenuManager {
     let bar = MenuBar()
     /// MenuChoice: what MenuSelect last chose from, as it answered, the menu ID high and the item low.
     var lastChoice: UInt32 = 0
+    /// InvalMenuBar was called: the bar is drawn at the next event call.
+    var needsDraw = false
     private var menus: [UInt32: Menu] = [:]
     /// The handles GetMenu gave, by resource ID, so that asking again gives the same one.
     private var resourceMenus: [Int16: UInt32] = [:]
@@ -52,6 +54,7 @@ final class HeadlessMenuManager {
     /// DrawMenuBar: the empty bar, and each title in the system font. Each title's room is its width and
     /// 13 pixels, the first starting 10 from the left, as 9.2.2 placed them; the hilited one is inverted.
     func draw(fonts: FontRegistry?) {
+        needsDraw = false
         let bounds = port.portRect
         let bottom = min(bounds.bottom, bounds.top + Self.barHeight)
         port.perform(.erase, rect: Rect(top: bounds.top, left: bounds.left, bottom: bottom, right: bounds.right))
@@ -171,7 +174,10 @@ final class HeadlessMenuManager {
                 guard menus.removeValue(forKey: a[0]) != nil else { return false }
                 resourceMenus = resourceMenus.filter { $0.value != a[0] }
                 heap.disposeHandle(a[0])
-            case "SetMCEntries", "CalcMenuSize", "InvalMenuBar":
+            case "InvalMenuBar":
+                // The bar is drawn again the next time the program looks for an event, as the classic did.
+                needsDraw = true
+            case "SetMCEntries", "CalcMenuSize":
                 // No menu colors or measured menus are kept, and the bar is drawn when DrawMenuBar asks.
                 break
             case "InsertMenu":

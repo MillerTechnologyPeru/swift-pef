@@ -51,10 +51,16 @@ let package = Package(
             targets: ["BlueBox"]
         )
     ],
+    traits: [
+        // Serves the guest's menus to the desktop's menu bar over D-Bus (com.canonical.dbusmenu), on Linux.
+        // Off by default: it links libdbus, which a PPC32 sysroot may not have.
+        .trait(name: "DBusMenus", description: "Export the guest's menu bar over D-Bus.")
+    ],
     dependencies: [
         // No traits: Graphite's default, FreeType, needs system headers a PPC32 sysroot may not have, and
         // BlueBox draws with the bitmap font.
         .package(url: "https://github.com/PureSwift/Graphite.git", branch: "master", traits: []),
+        .package(url: "https://github.com/PureSwift/Cacao.git", branch: "develop"),
         .package(url: "https://github.com/PureSwift/swift-binary-parsing.git", branch: "main"),
         // 1.8.2 and one fix: upstream does not compile for 32-bit PowerPC Linux.
         .package(url: "https://github.com/PureSwift/swift-argument-parser.git", branch: "feature/powerpc-window-size")
@@ -100,7 +106,8 @@ let package = Package(
                 .product(name: "GraphiteMemory", package: "Graphite"),
                 .product(name: "GraphiteMixedMode", package: "Graphite"),
                 .product(name: "GraphiteEvents", package: "Graphite"),
-                .product(name: "ArgumentParser", package: "swift-argument-parser")
+                .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "CacaoDBusMenu", package: "Cacao", condition: .when(platforms: [.linux], traits: ["DBusMenus"]))
             ]
         ),
         .testTarget(

@@ -164,7 +164,10 @@ itself to send itself a new-document event.
 That window shows its frame, title, scroll bars and grow box, and little inside: a few rules and a title
 line, with `PlotIconID` accepted without drawing, so no icons. It draws as the active window, through
 the `ShowHide` exception above. It can be typed into, and clicking and dragging in its text move the cursor
-and select, the selection shown inverted rather than in the highlight color. Its scroll bars scroll: the arrows,
+and select, the selection shown inverted: BBEdit asks for neither `HiliteColor` nor a cleared HiliteMode in what has been traced, so it
+asks for no highlight color. A program that does (`HiliteColor`, then HiliteMode's bit 7 cleared with `LMSetHiliteMode`) gets its
+InvertRect and InvertRgn shown by swapping the background and the highlight color, `0xCCCC 0xCCCC 0xFFFF` to begin with, as Graphite's
+color ports start; not measured on a Mac. Its scroll bars scroll: the arrows,
 the pages and the thumb. Its grow box resizes it, outlining the new size with a dotted line while dragging (the classic look, not
 measured on a Mac), and no further than the guest's screen reaches.
 

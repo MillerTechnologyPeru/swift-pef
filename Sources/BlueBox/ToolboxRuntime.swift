@@ -168,7 +168,7 @@ struct ToolboxRuntime {
             return true
         }
         // These follow the mouse until the button is released, so they take input while they run.
-        if symbol.symbol == "DragWindow" || symbol.symbol == "TrackGoAway" {
+        if symbol.symbol == "DragWindow" || symbol.symbol == "GrowWindow" || symbol.symbol == "TrackGoAway" {
             while input.buttonDown, let more = waitForInput() {
                 for event in more { receive(event) }
             }

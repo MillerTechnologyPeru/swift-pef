@@ -1,11 +1,11 @@
 import CMORA
 import Graphite
 
-/// The date, desk accessory and file calls a small application makes besides the managers' own.
+/// The date, desk accessory, file and block-editing calls a small application makes besides the managers' own.
 enum GuestMiscCalls {
     static let symbols: Set<String> = ["SecondsToDate", "OpenDeskAcc", "FSWrite", "FlushVol", "GetVRefNum",
                                        "UppercaseText", "LowercaseText", "UpperString", "GetLabel",
-                                       "HMGetBalloons", "HMIsBalloon", "GetDateTime"]
+                                       "HMGetBalloons", "HMIsBalloon", "GetDateTime", "Munger"]
 
     private static func changeCase(_ byte: UInt8, upper: Bool) -> UInt8 {
         let character = MacRoman.decode([byte])
@@ -13,9 +13,39 @@ enum GuestMiscCalls {
         return changed.count == 1 ? MacRoman.byte(changed.first!) ?? byte : byte
     }
 
+    /// Munger(h, offset, ptr1, len1, ptr2, len2), as Inside Macintosh: Memory has it. What is replaced starts
+    /// where ptr1's bytes are found from offset on (a match cut off by the block's end counts), or at offset
+    /// when ptr1 is nil or len1 is 0. With ptr2 nil nothing changes and the answer is where that is; otherwise
+    /// it is just past the new bytes. A negative answer means they weren't found.
+    private static func munge(_ a: [UInt32], _ heap: inout GuestHeap) throws(MacError) -> Int32 {
+        let (handle, offset) = (a[0], Int(Int32(bitPattern: a[1])))
+        let (length, newLength) = (Int(Int32(bitPattern: a[3])), Int(Int32(bitPattern: a[5])))
+        let size = Int(heap.handleSize(handle))
+        guard size >= 0, offset >= 0, offset <= size else { return -1 }
+        let old = size == 0 ? [] : try heap.memory.read(try heap.memory.load32(handle), count: size)
+        var start = offset, matched = 0
+        if a[2] == 0 {
+            // A negative length takes the rest of the block.
+            matched = length < 0 ? size - offset : min(length, size - offset)
+        } else if length > 0 {
+            let target = try heap.memory.read(a[2], count: length)
+            guard let found = (offset ..< size).first(where: { index in
+                old[index ..< min(index + length, size)].elementsEqual(target.prefix(size - index))
+            }) else { return -1 }
+            (start, matched) = (found, min(length, size - found))
+        }
+        guard a[4] != 0 else { return Int32(start) }
+        let new = newLength > 0 ? try heap.memory.read(a[4], count: newLength) : []
+        let bytes = Array(old[..<start]) + new + old[(start + matched)...]
+        heap.setHandleSize(handle, Int32(bytes.count))
+        guard Int(heap.handleSize(handle)) == bytes.count else { throw .memoryFull }
+        if !bytes.isEmpty { try heap.memory.write(bytes, at: try heap.memory.load32(handle)) }
+        return Int32(start + new.count)
+    }
+
     static func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
                          files: GuestFileManager) -> Bool {
-        let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
+        let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(6)) }
         let reference = Int16(truncatingIfNeeded: a[0])
         heap.memory.clearFault()
         do throws(MacError) {
@@ -48,6 +78,8 @@ enum GuestMiscCalls {
                 guard length > 0 else { break }
                 let text = try heap.memory.read(a[0] &+ 1, count: length).map { Self.changeCase($0, upper: true) }
                 try heap.memory.write(text, at: a[0] &+ 1)
+            case "Munger":
+                frame.returnGPR = UInt32(bitPattern: try munge(a, &heap))
             case "GetDateTime":
                 try heap.memory.write(GuestPortCodec.bytes(MacDate.now.classicSeconds), at: a[0])
             case "SecondsToDate":

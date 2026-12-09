@@ -105,7 +105,10 @@ struct BlueBoxCommand: ParsableCommand {
                     unsupported = imported
                     return false
                 }
-                if let callback = toolbox.takeCallback(), !run(callback, for: &frame, memory) { return false }
+                // A call may run several routines one after another, as TrackControl does its action.
+                while let callback = toolbox.takeCallback() {
+                    if !run(callback, for: &frame, memory) { return false }
+                }
                 screenWindow?.refresh(front: toolbox.runtime.shownWindow)
                 for input in screenWindow?.takeInput() ?? [] { toolbox.receive(input) }
                 // Nothing tells the program its window went away, so the run ends here.
@@ -116,7 +119,6 @@ struct BlueBoxCommand: ParsableCommand {
             /// Runs a routine of the guest's that a call asked for, and gives the call its result.
             func run(_ callback: GuestPPCInvocation, for frame: inout MORAInvocationFrame,
                      _ memory: NativeGuestMemory) -> Bool {
-                defer { toolbox.completeCallback(memory: memory) }
                 guard let image = loadedImage else { return false }
                 var child = MORAInvocationFrame()
                 do {
@@ -131,7 +133,7 @@ struct BlueBoxCommand: ParsableCommand {
                     FileHandle.standardError.write(Data("bluebox: callback at \(hex(callback.vector)): \(error)\n".utf8))
                     return false
                 }
-                frame.returnGPR = callback.result(child.returnGPR)
+                frame.returnGPR = toolbox.completeCallback(memory: memory) ?? callback.result(child.returnGPR)
                 return true
             }
             let report = try application.dataFork.withUnsafeBytes { bytes in

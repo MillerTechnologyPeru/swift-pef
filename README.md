@@ -164,17 +164,20 @@ itself to send itself a new-document event.
 That window shows its frame, title, scroll bars and grow box, and little inside: a few rules and a title
 line, with `PlotIconID` accepted without drawing, so no icons. It draws as the active window, through
 the `ShowHide` exception above. It can be typed into, and clicking and dragging in its text move the cursor
-and select, the selection shown inverted rather than in the highlight color.
+and select, the selection shown inverted rather than in the highlight color. Its scroll bars scroll: the arrows,
+the pages and the thumb.
 
 BBEdit uses its text drag code only if there is a Drag Manager, and reports an error on every click without
 one, so `Gestalt` answers for it and `DragLib` is offered. No drag ever starts: the drag handlers are accepted
-and never called, and `WaitMouseMoved` says the mouse didn't move. The horizontal scroll bar and the grow box
-still end the run: `TrackControl` and `GrowWindow` aren't served, and dragging the thumb has BBEdit call the
-control's definition, which isn't there.
+and never called, and `WaitMouseMoved` says the mouse didn't move. The grow box still ends the run:
+`GrowWindow` isn't served.
 
 Scroll bars are the only controls served. Each is a record in guest memory laid out as Mac OS 9.2.2's, in its
 window's control list, and the value and range calls change it as they did there. `TestControl` finds the part
-under a point where the bar is drawn, both arrows at its end; there is no tracking. Document windows (procIDs 0, 4, 8 and 12), their scroll bars and grow box are drawn by
+under a point where the bar is drawn, both arrows at its end. `TrackControl` calls the program's action procedure
+over and over while the button is held on an arrow or page, and drags a thumb. Pressed parts aren't drawn as
+pressed. BBEdit drags its thumbs itself, asking the control definition how far one may go; that message
+(`thumbCntl`) is the only one answered, and its slop of 24 pixels wasn't measured on a Mac. Document windows (procIDs 0, 4, 8 and 12), their scroll bars and grow box are drawn by
 Graphite as Mac OS 9.2.2 drew them, as far as it was captured; the title is in the system font, in a break
 of its own width. Other windows have no frame. `GetForeColor`, `RGBForeColor` and their background pairs serve only the eight old QuickDraw
 colors, `TruncString` only a string that already fits, and `CreateObjSpecifier` only inputs it isn't to

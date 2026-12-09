@@ -25,8 +25,8 @@ struct ToolboxRuntime {
     private(set) var globalsAddress: UInt32?
     private(set) var ports = GuestPorts()
     /// The guest's windows, once InitWindows has run.
-    private var windows: GuestWindows?
-    private var controls = GuestControls()
+    var windows: GuestWindows?
+    var controls = GuestControls()
     private var currentA5: UInt32?
     private var grayRegion: UInt32?
     private(set) var fonts: FontRegistry?
@@ -34,7 +34,7 @@ struct ToolboxRuntime {
     private(set) var menuManager: HeadlessMenuManager?
     private(set) var textEditScrapLength: UInt32?
     private(set) var dialogs: DialogManagerState?
-    private(set) var heap = GuestHeap()
+    var heap = GuestHeap()
     private var objectSupport = GuestObjectSupport()
     /// The VCB queue header, once a program has asked for it.
     private var volumeQueue: UInt32 = 0
@@ -74,8 +74,8 @@ struct ToolboxRuntime {
     private var deliveredAppleEventRecord: [UInt8]?
     /// What finishing each guest routine now running has to do, the innermost last: a handler sends events
     /// of its own, so routines nest.
-    private var callbacks: [CallbackCompletion] = []
-    private(set) var pendingAppleEventCallback: GuestPPCInvocation?
+    var callbacks: [CallbackCompletion] = []
+    var pendingAppleEventCallback: GuestPPCInvocation?
 
 
     /// Low-level event kinds in chronological order; host input delivery is still pending.
@@ -179,6 +179,11 @@ struct ToolboxRuntime {
             return true
         }
         if GuestRegionManager.dispatch(symbol.symbol, frame: &frame, heap: &heap, port: quickDraw.currentPort) {
+            handledImportCount += 1
+            return true
+        }
+        if symbol.symbol == "TrackControl" {
+            guard trackControl(frame: &frame) else { return false }
             handledImportCount += 1
             return true
         }
@@ -1015,6 +1020,19 @@ struct ToolboxRuntime {
             // own, which the runner calls with the registers after the procInfo (CallUniversalProc only).
             if windows?.isDefinitionProcedure(a[0]) == true {
                 frame.returnGPR = 0
+            } else if controls.isDefinitionProcedure(a[0], heap) {
+                // CallUniversalProc(definition, procInfo, variant, control, message, param). Of the messages
+                // only thumbCntl (6) is answered, which a program that tracks a thumb itself asks.
+                guard a[4] & 0xFFFF == 6, let readGuest, let writeGuest,
+                      let record = controls.record(of: a[3], heap), let bytes = readGuest(a[5], 4) else { return false }
+                let start = Point(v: Int16(bitPattern: GuestPortCodec.word(bytes, 0)),
+                                  h: Int16(bitPattern: GuestPortCodec.word(bytes, 2)))
+                if let constraint = GuestControls.thumbConstraint(of: record, from: start),
+                   !writeGuest(a[5], constraint) {
+                    guestMemoryFault = ToolboxMemoryFault(address: a[5], write: true)
+                    return false
+                }
+                frame.returnGPR = 0
             } else if let trap = traps.trap(at: a[0]) {
                 guard trap.isServed else { return false }
                 frame.returnGPR = 0
@@ -1399,9 +1417,10 @@ struct ToolboxRuntime {
 }
 
 /// A guest routine now running: a universal procedure needs nothing after it returns, an Apple event handler
-/// has its event and reply to give back.
-private enum CallbackCompletion {
+/// has its event and reply to give back, and a control's action procedure leaves TrackControl to go on.
+enum CallbackCompletion {
     case universalProc
+    case controlAction(ControlTracking)
     case appleEvent(records: UInt32, replyDestination: UInt32?)
 
     var isAppleEvent: Bool {
@@ -1416,9 +1435,18 @@ extension ToolboxRuntime {
         return pendingAppleEventCallback
     }
 
+    /// Finishes the routine that has just returned. The result is what the call that ran it returns, where
+    /// that isn't the routine's own result.
+    @discardableResult
     mutating func completeAppleEventCallback(read: (UInt32, Int) -> [UInt8]?,
-                                            write: (UInt32, [UInt8]) -> Bool) {
-        guard case .appleEvent(let records, let replyDestination) = callbacks.popLast() else { return }
+                                            write: (UInt32, [UInt8]) -> Bool) -> UInt32? {
+        let completion = callbacks.popLast()
+        if case .controlAction(let tracking) = completion {
+            var result: UInt32?
+            withGuestMemory(read: read, write: write) { result = $0.continueTracking(tracking) }
+            return result
+        }
+        guard case .appleEvent(let records, let replyDestination) = completion else { return nil }
         withGuestMemory(read: read, write: write) { runtime in
             // A sender that asked for the reply gets the record the handler filled, and owns it from here.
             var lent = [records, records + 8]
@@ -1436,6 +1464,7 @@ extension ToolboxRuntime {
             }
             runtime.heap.disposePointer(records)
         }
+        return nil
     }
 
     /// Lends Graphite's heap the guest memory closures for the length of `body`, outside a dispatch.

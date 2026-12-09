@@ -12,6 +12,15 @@ extension ToolboxRuntime {
         guard let menuManager else { return false }
         let fonts = initializeFonts()
         let start = Point(v: Int16(truncatingIfNeeded: frame.gpr.0 >> 16), h: Int16(truncatingIfNeeded: frame.gpr.0))
+        // A choice made outside the guest answers at once, with its title hilited as a chosen one's is.
+        if let choice = pendingMenuChoice {
+            pendingMenuChoice = nil
+            menuManager.bar.hilite(menuID: choice.menuID)
+            menuManager.lastChoice = UInt32(UInt16(bitPattern: choice.menuID)) << 16 | UInt32(UInt16(bitPattern: choice.itemIndex))
+            frame.returnGPR = menuManager.lastChoice
+            menuManager.draw(fonts: fonts)
+            return true
+        }
         menuManager.markSeparators()
         let titles = menuManager.titleRects(fonts: fonts)
         var tracker = MenuTracker(menuBar: menuManager.bar, titles: titles) { menu in

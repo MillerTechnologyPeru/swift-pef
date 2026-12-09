@@ -225,6 +225,11 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
+        if symbol.symbol == "MenuSelect" {
+            guard menuSelect(frame: &frame) else { return false }
+            handledImportCount += 1
+            return true
+        }
         if HeadlessMenuManager.symbols.contains(symbol.symbol) {
             guard let menuManager,
                   menuManager.dispatch(symbol.symbol, frame: &frame, heap: &heap, fonts: initializeFonts(),
@@ -1406,7 +1411,7 @@ struct ToolboxRuntime {
 
     /// Load the built-in fallback once per fragment; resource and host font loading are separate.
     /// https://dev.os9.ca/techpubs/mac/Text/Text-277.html
-    private mutating func initializeFonts() -> FontRegistry {
+    mutating func initializeFonts() -> FontRegistry {
         if let fonts { return fonts }
         let registry = FontRegistry()
         _ = registry.face(family: FontRegistry.systemFont)

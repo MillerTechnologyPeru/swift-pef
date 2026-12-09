@@ -20,6 +20,8 @@ extension ToolboxRuntime {
         let part = controls.part(at: start, of: control, heap)
         frame.returnGPR = 0
         guard part != .none else { return true }
+        setPressed(control, part)
+        defer { if !isTrackingAction { setPressed(control, nil) } }
         if part == .thumb {
             while input.buttonDown, let more = waitForInput() {
                 for event in more { receive(event) }
@@ -31,6 +33,7 @@ extension ToolboxRuntime {
         } else if procedure != 0, procedure != .max {
             // The press is on the part, so the action runs once even if the button is up again by now. -1
             // asks for the control definition's own action, which there is none of.
+            isTrackingAction = true
             call(ControlTracking(control: control, part: part, procedure: procedure))
         } else {
             while input.buttonDown, let more = waitForInput() {
@@ -47,12 +50,24 @@ extension ToolboxRuntime {
         while let more = waitForInput() {
             for event in more { receive(event) }
             guard input.buttonDown else { break }
-            if isOnPart(tracking) {
+            // The part is dark only while the mouse is on it.
+            let isOn = isOnPart(tracking)
+            if isOn != (controls.pressed?.part == tracking.part) { setPressed(tracking.control, isOn ? tracking.part : nil) }
+            if isOn {
                 call(tracking)
                 return nil
             }
         }
+        isTrackingAction = false
+        setPressed(tracking.control, nil)
         return result(of: tracking)
+    }
+
+    /// Holds a part of a control down, or lets it go, and draws the control to show it.
+    private mutating func setPressed(_ control: UInt32, _ part: ControlPart?) {
+        guard part == nil || part == .thumb || part == .upButton || part == .downButton else { return }
+        controls.pressed = part.map { (control, $0) }
+        if let windows, let record = controls.record(of: control, heap) { controls.drawControl(record, in: windows) }
     }
 
     private mutating func call(_ tracking: ControlTracking) {

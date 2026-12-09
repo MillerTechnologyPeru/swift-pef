@@ -76,6 +76,8 @@ struct ToolboxRuntime {
     /// of its own, so routines nest.
     var callbacks: [CallbackCompletion] = []
     var pendingAppleEventCallback: GuestPPCInvocation?
+    /// TrackControl's action procedure is running, so the part stays pressed until it ends.
+    var isTrackingAction = false
 
 
     /// Low-level event kinds in chronological order; host input delivery is still pending.

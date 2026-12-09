@@ -9,7 +9,7 @@ import Testing
         var memory: [UInt32: UInt8] = [:]
         var runtime: ToolboxRuntime
 
-        init() throws {
+        init(extra: [(resource: Resource, bytes: [UInt8])] = []) throws {
             // 'CNTL' 128, as BBEdit Lite's but for its reference value, 7: an invisible scroll bar with an empty rectangle.
             let bar: [UInt8] = [UInt8](repeating: 0, count: 16) + [0, 16, 0, 0, 0, 7, 0]
             // 'CNTL' 129: a button.
@@ -19,7 +19,7 @@ import Testing
                 (resource: Resource(type: "CNTL", id: 128), bytes: bar),
                 (resource: Resource(type: "CNTL", id: 129), bytes: button),
                 (resource: Resource(type: "WIND", id: 128), bytes: window)
-            ])))
+            ] + extra)))
         }
 
         func read(_ address: UInt32, _ count: Int) -> [UInt8]? {

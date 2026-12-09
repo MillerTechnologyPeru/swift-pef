@@ -86,6 +86,14 @@ struct ToolboxRuntime {
     /// Waits for more of the host's input, for a call that follows the mouse. Nil when none can come.
     var waitForInput: () -> [HostInput]? = { nil }
 
+    /// Menu items chosen outside the guest, as in a desktop's menu bar, from any thread.
+    let menuChoices = MenuChoiceQueue()
+    /// A choice made outside the guest that the program's next MenuSelect answers.
+    var pendingMenuChoice: MenuSelection?
+    /// Told the guest's menus when they change, for a menu bar outside the guest to show.
+    var menuObserver: (@Sendable (GuestMenuSnapshot) -> Void)?
+    var lastMenuSnapshot: GuestMenuSnapshot?
+
     /// Called with the ticks WaitNextEvent was told it may sleep; the host decides whether to.
     var idle: (UInt32) -> Void = { _ in }
 
@@ -1545,6 +1553,8 @@ extension ToolboxRuntime {
         frame.returnGPR = 0
         switch name {
         case "GetNextEvent", "EventAvail", "WaitNextEvent", "OSEventAvail":
+            publishMenus()
+            deliverMenuChoice()
             // WaitNextEvent's mouse region reports nothing.
             let mask = UInt16(truncatingIfNeeded: a[0])
             // OSEventAvail sees only the Operating System's queue.

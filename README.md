@@ -165,8 +165,8 @@ That window shows its frame, title, scroll bars and grow box, and little inside:
 line, with `PlotIconID` accepted without drawing, so no icons. It draws as the active window, through
 the `ShowHide` exception above. It can be typed into, and clicking and dragging in its text move the cursor
 and select, the selection shown inverted rather than in the highlight color. Its scroll bars scroll: the arrows,
-the pages and the thumb. Its grow box resizes it, though no outline is drawn while dragging, and no further
-than the guest's screen reaches.
+the pages and the thumb. Its grow box resizes it, outlining the new size with a dotted line while dragging (the classic look, not
+measured on a Mac), and no further than the guest's screen reaches.
 
 Menus work with `BLUEBOX_DESKTOP`, where the guest's menu bar is on the screen: `MenuSelect` follows the
 mouse, drops the menu under the pointer down over the screen (the standard definition's sizes, with the

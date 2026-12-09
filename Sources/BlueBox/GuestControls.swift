@@ -217,6 +217,79 @@ struct GuestControls {
         return along < thumb + 17 ? .thumb : .pageDown
     }
 
+    /// A control's record, nil for a handle this didn't make.
+    func record(of control: UInt32, _ heap: GuestHeap) -> GuestControlRecord? {
+        guard variants[control] != nil else { return nil }
+        return try? record(control, heap)
+    }
+
+    func part(at point: Point, of control: UInt32, _ heap: GuestHeap) -> ControlPart {
+        guard let record = record(of: control, heap) else { return .none }
+        return Self.part(at: point, of: record)
+    }
+
+    /// Whether a pointer is what the stand-in control definition's handle holds, which a program that calls a
+    /// control's definition itself reaches.
+    func isDefinitionProcedure(_ pointer: UInt32, _ heap: GuestHeap) -> Bool {
+        definition != 0 && (try? heap.memory.load32(definition)) == pointer
+    }
+
+    /// What the definition's thumbCntl message writes for a drag of the thumb that began at a point: an
+    /// IndicatorDragConstraint. The limit is where the mouse may be, its top (or left) where the thumb would be
+    /// at the minimum and its length one more than the thumb's travel; then how far the mouse may stray
+    /// (24 pixels, not measured on a Mac), and the axis.
+    static func thumbConstraint(of record: GuestControlRecord, from start: Point) -> [UInt8]? {
+        guard let (isVertical, offset, travel) = thumbTravel(of: record) else { return nil }
+        let bounds = record.bounds
+        let limit = isVertical
+            ? Rect(top: start.v &- Int16(offset), left: bounds.left,
+                   bottom: start.v &- Int16(offset) &+ Int16(travel + 1), right: bounds.right)
+            : Rect(top: bounds.top, left: start.h &- Int16(offset),
+                   bottom: bounds.bottom, right: start.h &- Int16(offset) &+ Int16(travel + 1))
+        // hAxisOnly is 1 and vAxisOnly 2.
+        let axis: Int16 = isVertical ? 2 : 1
+        var words: [Int16] = []
+        for rect in [limit, slop(of: record)] { words += [rect.top, rect.left, rect.bottom, rect.right] }
+        words.append(axis)
+        return words.flatMap { GuestPortCodec.bytes(UInt16(bitPattern: $0)) }
+    }
+
+    /// The value a thumb dragged from one point to another leaves; nil if there is no thumb or the mouse
+    /// strayed too far.
+    static func value(draggingThumbOf record: GuestControlRecord, from start: Point, to end: Point) -> Int16? {
+        guard let (isVertical, offset, travel) = thumbTravel(of: record), travel > 0,
+              slop(of: record).contains(end) else { return nil }
+        let delta = isVertical ? Int(end.v) - Int(start.v) : Int(end.h) - Int(start.h)
+        let span = Int(record.maximum) - Int(record.minimum)
+        let place = min(max(offset + delta, 0), travel)
+        return Int16(truncatingIfNeeded: Int(record.minimum) + (place * span + travel / 2) / travel)
+    }
+
+    /// Moves a scroll bar's value with its thumb, and redraws it.
+    mutating func dragThumb(_ control: UInt32, from start: Point, to end: Point, _ heap: inout GuestHeap,
+                            windows: GuestWindows) -> Bool {
+        guard var record = record(of: control, heap),
+              let value = Self.value(draggingThumbOf: record, from: start, to: end) else { return false }
+        record.value = value
+        do throws(MacError) { try write(record, to: control, &heap) } catch { heap.keepMemoryFault() }
+        Self.draw(record, in: windows)
+        return true
+    }
+
+    private static func thumbTravel(of record: GuestControlRecord) -> (isVertical: Bool, offset: Int, travel: Int)? {
+        let isVertical = record.bounds.height >= record.bounds.width
+        let length = isVertical ? record.bounds.height : record.bounds.width
+        let bar = PlatinumScrollBar(value: Int32(record.value), minimum: Int32(record.minimum),
+                                    maximum: Int32(record.maximum))
+        guard let offset = bar.thumbOffset(length: length) else { return nil }
+        return (isVertical, offset, length - 47)
+    }
+
+    private static func slop(of record: GuestControlRecord) -> Rect {
+        let bounds = record.bounds
+        return Rect(top: bounds.top &- 24, left: bounds.left &- 24, bottom: bounds.bottom &+ 24, right: bounds.right &+ 24)
+    }
+
     /// Draws a visible control of a window that is shown.
     private static func draw(_ record: GuestControlRecord, in windows: GuestWindows) {
         guard record.isVisible, let (port, origin) = windows.contentPort(of: record.owner) else { return }

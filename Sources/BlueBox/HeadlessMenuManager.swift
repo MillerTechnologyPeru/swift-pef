@@ -63,11 +63,33 @@ final class HeadlessMenuManager {
         let titles = titleRects(fonts: fonts)
         for menu in bar.menus {
             guard let title = titles[menu.menuID] else { continue }
-            port.move(to: Point(v: bounds.top + 14, h: title.left &+ 7))
-            port.drawText(macRoman: menu.title.bytes, fonts: fonts)
+            if menu.title.bytes == [0x14] {
+                // The Apple menu's title is the apple character, which the font doesn't have.
+                port.paint(Self.apple, at: Point(v: bounds.top + 4, h: title.left &+ 7), colors: ["#": .black])
+            } else {
+                port.move(to: Point(v: bounds.top + 14, h: title.left &+ 7))
+                port.drawText(macRoman: menu.title.bytes, fonts: fonts)
+            }
             if menu.menuID == bar.hilitedMenuID { port.perform(.invert, rect: title) }
         }
     }
+
+    /// The apple, 13 pixels wide and 14 tall.
+    static let apple = [
+        "......##....",
+        "......##.....",
+        "...##.#.##...",
+        "......##....",
+        "......##....",
+        "......##....",
+        "......##....",
+        "......##....",
+        "......##....",
+        "......##....",
+        "......##....",
+        "....###.###..",
+        ".....##..##..",
+    ]
 
     /// Where each title is in the bar, by menu ID: its width and 13 pixels, the first starting 10 from the left.
     func titleRects(fonts: FontRegistry) -> [Int16: Rect] {

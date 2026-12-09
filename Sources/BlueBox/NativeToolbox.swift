@@ -138,6 +138,10 @@ struct NativeToolbox {
     /// Called with the ticks a WaitNextEvent with nothing to report may sleep.
     mutating func onIdle(_ idle: @escaping (UInt32) -> Void) { runtime.idle = idle }
     mutating func receive(_ input: HostInput) { runtime.receive(input) }
+    /// Choices made outside the guest, such as in a desktop's menu bar, from any thread.
+    var menuChoices: MenuChoiceQueue { runtime.menuChoices }
+    /// Tells the observer of the guest's menus when they change.
+    mutating func onMenus(_ observer: @escaping @Sendable (GuestMenuSnapshot) -> Void) { runtime.menuObserver = observer }
     mutating func onWaitForInput(_ wait: @escaping () -> [HostInput]?) { runtime.waitForInput = wait }
 
     /// The guest routine the last call asked to have run, if it asked for one. The caller runs it, with the

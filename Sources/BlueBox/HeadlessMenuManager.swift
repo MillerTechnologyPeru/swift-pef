@@ -3,7 +3,7 @@ import Graphite
 
 /// The guest's menus: Graphite's menu bar and menus, each named in the guest by a handle to a MenuInfo
 /// record, and the bar drawn into the screen. The record holds the ID and title; items live here and
-/// aren't written to its menuData. Menus aren't dropped down: nothing feeds the mouse while a call runs.
+/// aren't written to its menuData. MenuSelect drops menus down while the host's input follows the mouse.
 /// https://dev.os9.ca/techpubs/mac/Toolbox/Toolbox-114.html
 final class HeadlessMenuManager {
     static let barHeight: Int16 = 20
@@ -14,12 +14,14 @@ final class HeadlessMenuManager {
         "DisposeMenu", "SetMenuItemText", "EnableMenuItem", "DisableMenuItem", "IsMenuItemEnabled", "SetItemCmd",
         "GetItemCmd", "SetItemMark", "SetItemStyle", "GetItemStyle", "SetItemIcon", "GetItemIcon",
         "SetMenuItemHierarchicalID", "SetMenuItemTextEncoding", "SetMCEntries", "CalcMenuSize", "InvalMenuBar",
-        "CountMItems", "CountMenuItems", "HMGetHelpMenuHandle",
+        "CountMItems", "CountMenuItems", "HMGetHelpMenuHandle", "MenuChoice",
         "EnableItem", "DisableItem",
     ]
 
-    private let port: Port
-    private let bar = MenuBar()
+    let port: Port
+    let bar = MenuBar()
+    /// MenuChoice: what MenuSelect last chose from, as it answered, the menu ID high and the item low.
+    var lastChoice: UInt32 = 0
     private var menus: [UInt32: Menu] = [:]
     /// The handles GetMenu gave, by resource ID, so that asking again gives the same one.
     private var resourceMenus: [Int16: UInt32] = [:]
@@ -31,6 +33,16 @@ final class HeadlessMenuManager {
         port = Port(pixels: screen.pixels)
         port.device = screen
         draw(fonts: nil)
+    }
+
+    /// An item whose text is a hyphen divides, however the menu was made: the bar's menus are checked
+    /// before one is dropped down.
+    func markSeparators() {
+        for menu in bar.menus {
+            for index in menu.items.indices where menu.items[index].text.bytes == [UInt8(ascii: "-")] {
+                menu[index].isSeparator = true
+            }
+        }
     }
 
     func clearMenuBar() {
@@ -45,16 +57,27 @@ final class HeadlessMenuManager {
         port.perform(.erase, rect: Rect(top: bounds.top, left: bounds.left, bottom: bottom, right: bounds.right))
         port.perform(.paint, rect: Rect(top: bottom - 1, left: bounds.left, bottom: bottom, right: bounds.right))
         guard let fonts else { return }
+        let titles = titleRects(fonts: fonts)
+        for menu in bar.menus {
+            guard let title = titles[menu.menuID] else { continue }
+            port.move(to: Point(v: bounds.top + 14, h: title.left &+ 7))
+            port.drawText(macRoman: menu.title.bytes, fonts: fonts)
+            if menu.menuID == bar.hilitedMenuID { port.perform(.invert, rect: title) }
+        }
+    }
+
+    /// Where each title is in the bar, by menu ID: its width and 13 pixels, the first starting 10 from the left.
+    func titleRects(fonts: FontRegistry) -> [Int16: Rect] {
+        let bounds = port.portRect
+        let bottom = min(bounds.bottom, bounds.top + Self.barHeight)
         var left = bounds.left + 10
+        var rects: [Int16: Rect] = [:]
         for menu in bar.menus {
             let width = Int16(clamping: port.textWidth(macRoman: menu.title.bytes, fonts: fonts)) &+ 13
-            port.move(to: Point(v: bounds.top + 14, h: left &+ 7))
-            port.drawText(macRoman: menu.title.bytes, fonts: fonts)
-            if menu.menuID == bar.hilitedMenuID {
-                port.perform(.invert, rect: Rect(top: bounds.top, left: left, bottom: bottom - 1, right: left &+ width))
-            }
+            rects[menu.menuID] = Rect(top: bounds.top, left: left, bottom: bottom - 1, right: left &+ width)
             left &+= width
         }
+        return rects
     }
 
     /// Returns false for a handle that isn't a menu's.
@@ -179,8 +202,11 @@ final class HeadlessMenuManager {
                 frame.returnGPR = choice.map {
                     UInt32(UInt16(bitPattern: $0.menuID)) << 16 | UInt32(UInt16(bitPattern: $0.itemIndex))
                 } ?? 0
+            case "MenuChoice":
+                frame.returnGPR = lastChoice
             default:
-                // MenuSelect: with no mouse to follow into a menu, nothing is chosen.
+                // MenuSelect follows the mouse, so the runtime runs it (`menuSelect`); with no mouse to follow
+                // into a menu, nothing is chosen.
                 frame.returnGPR = 0
             }
         } catch {

@@ -168,6 +168,20 @@ and select, the selection shown inverted rather than in the highlight color. Its
 the pages and the thumb. Its grow box resizes it, though no outline is drawn while dragging, and no further
 than the guest's screen reaches.
 
+Menus work with `BLUEBOX_DESKTOP`, where the guest's menu bar is on the screen: `MenuSelect` follows the
+mouse, drops the menu under the pointer down over the screen (the standard definition's sizes, with the
+command key and check mark drawn by hand, as the system font has neither), moves to the next menu as the
+pointer does, and answers the item the button is released on; `MenuChoice` answers the last item the pointer
+was on. The dropdown's look wasn't captured on a Mac, and submenus aren't tracked.
+
+Built with the `DBusMenus` trait on Linux (`swift build --traits DBusMenus`), the menus are also served to
+the desktop's menu bar, as Cacao's apps and Perry do: `com.canonical.dbusmenu` at `/MenuBar` on the session
+bus, found through the bus name `org.pureswift.Cacao.AppMenu.org.pureswift.BlueBox`. A click on an item is
+heard by the guest as a click in its menu bar that `MenuSelect` answers with that item. The menus are
+published when `WaitNextEvent` finds them changed, so items a program enables when the menu bar is clicked
+are as they were the last time it looked. Off by default, as it links libdbus, which a PPC32 sysroot may not
+have; with no session bus nothing is served. This path compiles but hasn't been run on a desktop.
+
 BBEdit uses its text drag code only if there is a Drag Manager, and reports an error on every click without
 one, so `Gestalt` answers for it and `DragLib` is offered. No drag ever starts: the drag handlers are accepted
 and never called, and `WaitMouseMoved` says the mouse didn't move.

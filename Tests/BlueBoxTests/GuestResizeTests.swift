@@ -29,6 +29,45 @@ import Testing
         #expect(try grow(to: point) == size)
     }
 
+    /// While the grow box is held, the new size is outlined; once released the screen is as it was.
+    @Test func outlinesTheNewSizeWhileGrowing() throws {
+        let guest = try Guest()
+        let window = guest.window()
+        _ = guest.write(0x3000, [0, 50, 0, 60, 0x7F, 0xFF, 0x7F, 0xFF])
+        let screen = try #require(guest.runtime.screen)
+        let before = (0 ..< 480).flatMap { v in (0 ..< 640).map { screen.value(at: Point(v: Int16(v), h: Int16($0))) } }
+        guest.runtime.receive(.mouseButton(Point(v: 140, h: 210), down: true))
+        // Content at (top 40, left 10), 200 by 100; dragging 30 right and 20 down makes it 230 by 120, whose bottom
+        // right is (160, 270). The outline is seen on the second poll, with the button still down.
+        var seen: [UInt32?] = []
+        var polls = 0
+        guest.runtime.waitForInput = {
+            polls += 1
+            if polls == 1 { return [.mouseMoved(Point(v: 160, h: 240))] }
+            // Every other pixel of the border: (159, 239) has an even sum of 398.
+            seen.append(screen.value(at: Point(v: 159, h: 239)))
+            return polls == 2 ? [.mouseButton(Point(v: 160, h: 240), down: false)] : nil
+        }
+        _ = guest.call("GrowWindow", [window, 140 << 16 | 210, 0x3000])
+        let after = (0 ..< 480).flatMap { v in (0 ..< 640).map { screen.value(at: Point(v: Int16(v), h: Int16($0))) } }
+        // The corner of the outline was inverted while the button was down.
+        let corner = before[159 * 640 + 239]
+        #expect(seen.last != nil && seen.last! != corner)
+        #expect(after == before)
+    }
+
+    @Test func invertingAnOutlineTwiceRestoresThePixels() throws {
+        let guest = try Guest()
+        let screen = try #require(guest.runtime.screen)
+        let rect = Rect(top: 20, left: 30, bottom: 60, right: 90)
+        let before = screen.value(at: Point(v: 20, h: 30))
+        ToolboxRuntime.invertOutline(rect, in: screen)
+        #expect(screen.value(at: Point(v: 20, h: 30)) != before)
+        // The pixel beside it is left alone: the outline is dotted.
+        ToolboxRuntime.invertOutline(rect, in: screen)
+        #expect(screen.value(at: Point(v: 20, h: 30)) == before)
+    }
+
     /// Runs Munger on a block holding "one two": nil strings are passed as 0.
     private func munge(offset: Int32 = 0, find: String?, length: Int32? = nil,
                        replace: String?) throws -> (result: Int32, block: String) {

@@ -65,7 +65,7 @@ final class GuestWindows {
         "NewWindow", "DisposeWindow", "CloseWindow", "FrontWindow", "ShowWindow", "HideWindow", "ShowHide",
         "SelectWindow", "SendBehind", "HiliteWindow", "MoveWindow", "SizeWindow", "SetWTitle", "GetWTitle",
         "SetWRefCon", "GetWRefCon", "GetWVariant", "BeginUpdate", "EndUpdate", "InvalRect", "ValidRect",
-        "InvalRgn", "ValidRgn", "NewCWindow", "FindWindow", "DragWindow", "TrackGoAway", "LMGetWindowList",
+        "InvalRgn", "ValidRgn", "NewCWindow", "FindWindow", "DragWindow", "GrowWindow", "TrackGoAway", "LMGetWindowList",
         "GetNewWindow", "GetNewCWindow",
     ]
 
@@ -217,6 +217,22 @@ final class GuestWindows {
                     guard !input.buttonDown else { return false }
                     let drag = WindowDrag(window: window, start: Self.point(a[1]), limit: try Self.rect(at: a[2], heap))
                     drag.end(at: input.mouse == .zero ? drag.start : input.mouse)
+                case "GrowWindow":
+                    // GrowWindow(theWindow, startPt, bBox): the content's new size, height high, or 0 to keep
+                    // the old one. bBox holds the least height and width, then the greatest.
+                    guard !input.buttonDown else { return false }
+                    let start = Self.point(a[1])
+                    var end = input.mouse == .zero ? start : input.mouse
+                    // A Mac's pointer stays on its screen; the host's may not, and a corner dragged off it
+                    // couldn't be reached again.
+                    let screen = GuestQuickDrawGlobals.screenBounds
+                    end = Point(v: min(end.v, screen.bottom - 1), h: min(end.h, screen.right - 1))
+                    let limit = try Self.rect(at: a[2], heap)
+                    let content = window.uncollapsedContentBounds
+                    let width = max(Int(limit.left), min(Int(limit.right), content.width + Int(end.h) - Int(start.h)))
+                    let height = max(Int(limit.top), min(Int(limit.bottom), content.height + Int(end.v) - Int(start.v)))
+                    frame.returnGPR = (width, height) == (content.width, content.height) ? 0
+                        : UInt32(truncatingIfNeeded: height) << 16 | UInt32(truncatingIfNeeded: width) & 0xFFFF
                 case "TrackGoAway":
                     guard !input.buttonDown else { return false }
                     let point = input.mouse == .zero ? Self.point(a[1]) : input.mouse

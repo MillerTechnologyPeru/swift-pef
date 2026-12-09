@@ -44,6 +44,15 @@ import Testing
         #expect(menu.items.map(\.isSeparator) == [false, true, false])
     }
 
+    @Test func drawsTheAppleMenuTitleAsAnApple() throws {
+        let (manager, screen, fonts) = try makeManager()
+        manager.bar.insert(Menu(menuID: 128, title: PascalString(bytes: [0x14])), beforeID: 129)
+        manager.draw(fonts: fonts)
+        let title = try #require(manager.titleRects(fonts: fonts)[128])
+        // The middle of the apple's body is black.
+        #expect(screen.pixels.value(at: Point(v: 10, h: title.left + 13)) == 0)
+    }
+
     @Test func showsAnEllipsisAsPeriods() {
         #expect(HeadlessMenuManager.displayed([0x4F, 0xC9]) == Array("O...".utf8))
     }

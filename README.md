@@ -189,8 +189,8 @@ and never called, and `WaitMouseMoved` says the mouse didn't move.
 Scroll bars are the only controls served. Each is a record in guest memory laid out as Mac OS 9.2.2's, in its
 window's control list, and the value and range calls change it as they did there. `TestControl` finds the part
 under a point where the bar is drawn, both arrows at its end. `TrackControl` calls the program's action procedure
-over and over while the button is held on an arrow or page, and drags a thumb. Pressed parts aren't drawn as
-pressed. BBEdit drags its thumbs itself, asking the control definition how far one may go; that message
+over and over while the button is held on an arrow or page, and drags a thumb. An arrow or thumb held down is drawn darker (its pixels at 60 percent, a stand-in: Mac OS 9.2.2's pressed
+parts weren't captured) while the mouse is on it; pages aren't shown pressed. BBEdit drags its thumbs itself, asking the control definition how far one may go; that message
 (`thumbCntl`) is the only one answered, and its slop of 24 pixels wasn't measured on a Mac. Document windows (procIDs 0, 4, 8 and 12), their scroll bars and grow box are drawn by
 Graphite as Mac OS 9.2.2 drew them, as far as it was captured; the title is in the system font, in a break
 of its own width. Other windows have no frame. `GetForeColor`, `RGBForeColor` and their background pairs serve only the eight old QuickDraw

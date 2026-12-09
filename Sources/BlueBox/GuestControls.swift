@@ -18,6 +18,9 @@ struct GuestControls {
     /// Where a window's record holds its control list.
     private static let listOffset: UInt32 = 140
 
+    /// The part of a control that is held down, which is drawn darker until the button is released.
+    var pressed: (control: UInt32, part: ControlPart)?
+
     /// Each control's variation code.
     private var variants: [UInt32: Int16] = [:]
     /// The stand-in control definition: there is none in the guest to call.
@@ -45,7 +48,7 @@ struct GuestControls {
                 (record.value, record.minimum, record.maximum) = (short(4), short(5), short(6))
                 record.referenceConstant = try heap.memory.load32(frame.callerSP &+ 56)
                 frame.returnGPR = try add(record, variant: short(7) & 0x0F, &heap)
-                Self.draw(record, in: windows)
+                drawControl(record, in: windows)
             case "GetNewControl":
                 // GetNewControl(controlID, owner): nil for a template that isn't there.
                 frame.returnGPR = 0
@@ -62,7 +65,7 @@ struct GuestControls {
                 record.referenceConstant = UInt32(bitPattern: template.reference)
                 Self.store(template, in: &record)
                 frame.returnGPR = try add(record, variant: procID & 0x0F, &heap)
-                Self.draw(record, in: windows)
+                drawControl(record, in: windows)
             case "KillControls":
                 guard windows.contains(a[0]) else { return false }
                 try killControls(of: a[0], &heap)
@@ -78,7 +81,7 @@ struct GuestControls {
                     frame.returnGPR = UInt32(Self.part(at: point, of: record).rawValue)
                     return true
                 case "Draw1Control":
-                    Self.draw(record, in: windows)
+                    drawControl(record, in: windows)
                     return true
                 case "DisposeControl":
                     if record.isVisible { Self.erase(record, in: windows) }
@@ -120,9 +123,9 @@ struct GuestControls {
                     var old = before
                     old.isVisible = false
                     if before.isVisible { Self.erase(old, in: windows) }
-                    Self.draw(record, in: windows)
+                    drawControl(record, in: windows)
                 case "ShowControl", "HiliteControl", "SetControlValue", "SetControlMinimum", "SetControlMaximum":
-                    Self.draw(record, in: windows)
+                    drawControl(record, in: windows)
                 default:
                     break
                 }
@@ -272,7 +275,7 @@ struct GuestControls {
               let value = Self.value(draggingThumbOf: record, from: start, to: end) else { return false }
         record.value = value
         do throws(MacError) { try write(record, to: control, &heap) } catch { heap.keepMemoryFault() }
-        Self.draw(record, in: windows)
+        drawControl(record, in: windows)
         return true
     }
 
@@ -288,6 +291,44 @@ struct GuestControls {
     private static func slop(of record: GuestControlRecord) -> Rect {
         let bounds = record.bounds
         return Rect(top: bounds.top &- 24, left: bounds.left &- 24, bottom: bounds.bottom &+ 24, right: bounds.right &+ 24)
+    }
+
+    /// Draws a control, with the part that is held down darkened. Mac OS 9.2.2's pressed parts weren't
+    /// captured, so this is a stand-in look: the part's pixels at 60 percent.
+    func drawControl(_ record: GuestControlRecord, in windows: GuestWindows) {
+        Self.draw(record, in: windows)
+        guard let pressed, pressed.part != .none, variants.keys.contains(pressed.control),
+              let (port, origin) = windows.contentPort(of: record.owner), let pixels = port.pixels,
+              let rect = Self.rect(of: pressed.part, in: record),
+              pixels.format == .argb32 else { return }
+        let global = rect.offsetBy(dh: origin.h, dv: origin.v)
+        for v in global.top ..< global.bottom {
+            for h in global.left ..< global.right {
+                guard let value = pixels.value(at: Point(v: v, h: h)) else { continue }
+                let channels = [(value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF].map { $0 * 6 / 10 }
+                pixels.setValue(value & 0xFF00_0000 | channels[0] << 16 | channels[1] << 8 | channels[2], at: Point(v: v, h: h))
+            }
+        }
+    }
+
+    /// Where a part of a scroll bar is in its own coordinates: an arrow, or the thumb. The pages aren't
+    /// shown pressed.
+    static func rect(of part: ControlPart, in record: GuestControlRecord) -> Rect? {
+        let bounds = record.bounds
+        let isVertical = bounds.height >= bounds.width
+        let length = isVertical ? bounds.height : bounds.width
+        func rect(_ from: Int, _ to: Int) -> Rect {
+            isVertical ? Rect(top: bounds.top &+ Int16(from), left: bounds.left, bottom: bounds.top &+ Int16(to), right: bounds.right)
+                       : Rect(top: bounds.top, left: bounds.left &+ Int16(from), bottom: bounds.bottom, right: bounds.left &+ Int16(to))
+        }
+        switch part {
+        case .downButton: return rect(length - 16, length)
+        case .upButton: return rect(length - 31, length - 16)
+        case .thumb:
+            guard let (_, offset, _) = thumbTravel(of: record) else { return nil }
+            return rect(offset, offset + 17)
+        default: return nil
+        }
     }
 
     /// Draws a visible control of a window that is shown.

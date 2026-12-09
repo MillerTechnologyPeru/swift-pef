@@ -13,7 +13,7 @@ enum EmulatedPPCBackend {
         expectedProcInfo: UInt32? = nil,
         budget: GuestInstructionBudget? = nil,
         takeCallback: () -> GuestPPCInvocation? = { nil },
-        completeCallback: () -> Void = {},
+        completeCallback: () -> UInt32? = { nil },
         dispatchImport: (UInt32, inout MORAInvocationFrame) -> Bool
     ) throws(CallbackError) -> PPCExecutionReport {
         guard arguments.count <= 8 else { throw .tooManyArguments }
@@ -53,7 +53,7 @@ enum EmulatedPPCBackend {
         budget: GuestInstructionBudget? = nil,
         configure: (inout PPC32State) -> Void = { _ in },
         takeCallback: () -> GuestPPCInvocation? = { nil },
-        completeCallback: () -> Void = {},
+        completeCallback: () -> UInt32? = { nil },
         dispatchImport: (UInt32, inout MORAInvocationFrame) -> Bool
     ) -> PPCExecutionReport {
         let budget = budget ?? GuestInstructionBudget(maxInstructions)
@@ -102,9 +102,10 @@ enum EmulatedPPCBackend {
                     guard dispatchImport(state.importSymbolIndex, &frame) else {
                         return report(state, result: result, stop: .unsupportedImport(state.importSymbolIndex))
                     }
-                    if let callback = takeCallback() {
+                    // A call may run several routines one after another, as TrackControl does its action.
+                    while let callback = takeCallback() {
                         guard let memoryRegions, state.gpr[1] >= 256 else {
-                            completeCallback()
+                            _ = completeCallback()
                             return report(state, result: result, stop: .memoryFault(address: state.gpr[1], write: true))
                         }
                         let callbackStack = (state.gpr[1] - 256) & ~UInt32(15)
@@ -116,16 +117,16 @@ enum EmulatedPPCBackend {
                                 budget: budget, takeCallback: takeCallback, completeCallback: completeCallback,
                                 dispatchImport: dispatchImport)
                             let total = state.timeBase + child.instructions
-                            completeCallback()
+                            let final = completeCallback()
                             guard child.stop == .returned else {
                                 return PPCExecutionReport(result: child.result, stop: child.stop, pc: child.pc,
                                     lr: child.lr, stackPointer: child.stackPointer, toc: child.toc,
                                     r3: child.r3, f1: child.f1, instructions: total)
                             }
                             state.timeBase = total
-                            frame.returnGPR = callback.result(child.r3)
+                            frame.returnGPR = final ?? callback.result(child.r3)
                         } catch {
-                            completeCallback()
+                            _ = completeCallback()
                             if (error as? CallbackError) == .unsupportedRoutineDescriptor {
                                 return report(state, result: result, stop: .unsupportedRoutineDescriptor(callback.vector))
                             }

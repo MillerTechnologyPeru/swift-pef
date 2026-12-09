@@ -75,6 +75,11 @@ struct BlueBoxCommand: ParsableCommand {
             let showsWindow = window
             let presentation = GuestScreenWindow.Presentation(
                 environment: ProcessInfo.processInfo.environment["BLUEBOX_DESKTOP"])
+            #if DBusMenus && os(Linux)
+            // The guest's menus go to the desktop's menu bar too, when there is a session bus to serve them on.
+            let menuBar = GuestMenuBarService(appID: "org.pureswift.BlueBox", choices: toolbox.menuChoices)
+            toolbox.onMenus { menuBar.publish($0) }
+            #endif
             var screenWindow: GuestScreenWindow?
             var windowError: (any Error)?
             var loadedImage: NativePEFImage?

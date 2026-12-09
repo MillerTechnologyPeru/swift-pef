@@ -165,12 +165,12 @@ That window shows its frame, title, scroll bars and grow box, and little inside:
 line, with `PlotIconID` accepted without drawing, so no icons. It draws as the active window, through
 the `ShowHide` exception above. It can be typed into, and clicking and dragging in its text move the cursor
 and select, the selection shown inverted rather than in the highlight color. Its scroll bars scroll: the arrows,
-the pages and the thumb.
+the pages and the thumb. Its grow box resizes it, though no outline is drawn while dragging, and no further
+than the guest's screen reaches.
 
 BBEdit uses its text drag code only if there is a Drag Manager, and reports an error on every click without
 one, so `Gestalt` answers for it and `DragLib` is offered. No drag ever starts: the drag handlers are accepted
-and never called, and `WaitMouseMoved` says the mouse didn't move. The grow box still ends the run:
-`GrowWindow` isn't served.
+and never called, and `WaitMouseMoved` says the mouse didn't move.
 
 Scroll bars are the only controls served. Each is a record in guest memory laid out as Mac OS 9.2.2's, in its
 window's control list, and the value and range calls change it as they did there. `TestControl` finds the part

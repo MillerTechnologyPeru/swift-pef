@@ -62,16 +62,17 @@ struct GuestPorts {
     /// read from its record each time, regions included, since the window calls and the program both
     /// change them. Its pixels are the screen's, or other 1-bit or 32-bit memory's. Returns false when there is no
     /// current port or its pixels can't be drawn into.
-    mutating func draw(on screen: PixelBuffer, heap: inout GuestHeap,
+    mutating func draw(on screen: PixelBuffer, heap: inout GuestHeap, into address: UInt32? = nil,
                        _ body: (Port) -> Void) throws(MacError) -> Bool {
-        guard current != 0 else { return false }
-        var record = try record(at: current, heap)
+        let target = address ?? current
+        guard target != 0 else { return false }
+        var record = try record(at: target, heap)
         guard let bitmap = try GuestBitmap(base: record.baseAddress, rowBytes: record.rowBytes,
                                            bounds: record.bounds,
-                                           depth: try GuestPortCodec.depth(of: current, heap),
-                                           table: try GuestPortCodec.portTable(of: current, heap),
+                                           depth: try GuestPortCodec.depth(of: target, heap),
+                                           table: try GuestPortCodec.portTable(of: target, heap),
                                            screen: screen, heap) else { return false }
-        let port = try mirror(current, record, heap)
+        let port = try mirror(target, record, heap)
         port.pixels = bitmap.pixels
         port.apply(record)
         if record.visibleRegion != 0 {
@@ -85,7 +86,7 @@ struct GuestPorts {
         // The mirror must not keep pixels that were only a copy.
         port.pixels = nil
         try bitmap.store(&heap)
-        try GuestPortCodec.write(record, at: current, &heap)
+        try GuestPortCodec.write(record, at: target, &heap)
         return true
     }
 

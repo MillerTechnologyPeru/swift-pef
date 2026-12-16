@@ -59,8 +59,28 @@ final class NativeToolboxMemory {
             throw error
         }
         screenPixels = screen!
+        try mapNullFunction(pageSize: pageSize)
         // The fragment's own stack: guests pass pointers to locals to the Toolbox.
         if let stack = Self.stackRegion() { regions.append(stack) }
+    }
+
+    /// The guest function that returns 0 (`GuestRAVE`): its two instructions and its transition vector,
+    /// written and then sealed as code.
+    private func mapNullFunction(pageSize: Int) throws {
+        let address = GuestRAVE.nullFunctionAddress
+        guard let hint = UnsafeMutableRawPointer(bitPattern: UInt(address)),
+              let pointer = mmap(hint, pageSize, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+              pointer != MAP_FAILED else { throw BlueBoxError.mmapFailed }
+        mappings.append((pointer, pageSize))
+        guard UInt(bitPattern: pointer) == UInt(address) else { throw BlueBoxError.guestLayoutTooLarge }
+        for (index, word) in [0x3860_0000, 0x4E80_0020, address, 0].enumerated() {
+            pointer.storeBytes(of: word.bigEndian, toByteOffset: index * 4, as: UInt32.self)
+        }
+        mora_flush_instruction_cache(pointer, 16)
+        guard mprotect(pointer, pageSize, PROT_READ | PROT_EXEC) == 0 else { throw BlueBoxError.sectionProtectionFailed }
+        regions.append(NativeMemoryRegion(address: address,
+                                          bytes: UnsafeMutableRawBufferPointer(start: pointer, count: 16),
+                                          writable: false, executable: true))
     }
 
     /// The lines of /proc/self/maps. Read with stdio: procfs files report no size, so reading them
@@ -125,8 +145,8 @@ struct NativeToolbox {
     }
 
     /// Maps the low-memory globals. False if the kernel doesn't allow a mapping at address zero.
-    static func mapLowMemory() -> Bool {
-        guard mora_low_memory_map() != 0 else { return false }
+    static func mapLowMemory(writable: Bool = false) -> Bool {
+        guard mora_low_memory_map() != 0, !writable || mora_low_memory_allow_writes() != 0 else { return false }
         updateLowMemory()
         return true
     }

@@ -181,6 +181,10 @@ struct GuestHeap {
         run(0) { zone, _ throws(MacError) in try zone.compact() }
     }
 
+    mutating func maxMem() -> UInt32 {
+        run(0) { zone, _ throws(MacError) in try zone.maxMem() }
+    }
+
     mutating func purge(needing size: Int32) {
         run(()) { zone, _ throws(MacError) in try zone.purge(needing: size) }
     }

@@ -257,15 +257,25 @@ enum GuestGWorlds {
         ports.forget(world)
     }
 
-    private static func newWorld(_ bounds: Rect, depth: Int16, _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
+    /// A color port over the screen itself, as DrawSprocket's front buffer is.
+    /// At another depth it has pixels of its own, the screen's size.
+    static func screenWorld(depth: Int16, _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
+        let screen = depth == GuestQuickDrawGlobals.screenDepth
+        return try newWorld(GuestQuickDrawGlobals.screenBounds, depth: depth,
+                            pixels: screen ? (GuestQuickDrawGlobals.screenAddress, GuestQuickDrawGlobals.screenRowBytes) : nil,
+                            &heap)
+    }
+
+    private static func newWorld(_ bounds: Rect, depth: Int16, pixels: (base: UInt32, rowBytes: Int)? = nil,
+                                 _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
         let width = Int(bounds.right) - Int(bounds.left), height = Int(bounds.bottom) - Int(bounds.top)
         guard width > 0, height > 0, width <= 4096, height <= 4096 else { throw .parameter }
         // Rows of whole longs, a long more, in sixteens: as the Memory Manager aligns NewGWorld's pixels.
-        let rowBytes = ((width * Int(depth) + 31) / 32 * 4 + 4 + 15) / 16 * 16
+        let rowBytes = pixels?.rowBytes ?? ((width * Int(depth) + 31) / 32 * 4 + 4 + 15) / 16 * 16
         // A PixMap's rowBytes has 14 bits.
         guard rowBytes < 0x4000 else { throw .parameter }
         // Zeroed 1-bit pixels are white, and 32-bit ones black.
-        let base = heap.newPointer(size: Int32(rowBytes * height), clear: true)
+        let base = pixels?.base ?? heap.newPointer(size: Int32(rowBytes * height), clear: true)
         guard base != 0 else { throw .memoryFull }
         let table = depth <= 8 ? try GuestPortCodec.newColorTable(depth: depth, &heap) : 0
         let pixMap = try GuestPortCodec.newPixMap(base: base, rowBytes: UInt16(rowBytes), bounds: bounds,

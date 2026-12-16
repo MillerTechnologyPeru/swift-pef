@@ -1,4 +1,7 @@
 #if os(Linux)
+#if DBusMenus && os(Linux)
+import CacaoWayland
+#endif
 import Foundation
 import Glibc
 import Graphite
@@ -131,8 +134,48 @@ final class GuestScreenWindow {
         self.presentation = presentation
     }
 
+    #if DBusMenus && os(Linux)
+    private var menuService: GuestMenuBarService?
+    private var menuManager: OpaquePointer?
+    private var windowMenu: OpaquePointer?
+
+    /// Ties the window to the guest's menus with the compositor's appmenu protocol, as Cacao's windows are,
+    /// so its menu bar shows them while the window has focus. Waits until they are served.
+    func showsMenus(of service: GuestMenuBarService) {
+        menuService = service
+    }
+
+    private func tieMenu() {
+        // A window for the program's own is tied once it is shown.
+        guard windowMenu == nil, presentation != .application || !source.isEmpty,
+              let service = menuService, let address = service.address else { return }
+        // Asked once: a compositor without the protocol still has the bus name to go by.
+        menuService = nil
+        // SDL_SysWMinfo: the version asked with, the subsystem, then for Wayland the display and surface.
+        typealias GetInfo = @convention(c) (OpaquePointer, UnsafeMutableRawPointer) -> Int32
+        guard let symbol = dlsym(library, "SDL_GetWindowWMInfo") else { return }
+        var info = [UInt64](repeating: 0, count: 16)
+        info.withUnsafeMutableBytes { bytes in
+            bytes[0] = 2
+            bytes[1] = 32
+            guard unsafeBitCast(symbol, to: GetInfo.self)(window, bytes.baseAddress!) != 0,
+                  bytes.load(fromByteOffset: 4, as: Int32.self) == 6 else { return }
+            let union = max(8, MemoryLayout<UnsafeRawPointer>.stride)
+            let pointer = MemoryLayout<UnsafeRawPointer>.stride
+            guard let display = bytes.load(fromByteOffset: union, as: UnsafeMutableRawPointer?.self),
+                  let surface = bytes.load(fromByteOffset: union + pointer, as: UnsafeMutableRawPointer?.self),
+                  let manager = cacao_wayland_appmenu_manager_create(display) else { return }
+            menuManager = manager
+            windowMenu = cacao_wayland_appmenu_create(manager, surface, address.service, address.path)
+        }
+    }
+    #endif
+
     /// Collects the window's input and notices a request to close it.
     func poll() {
+        #if DBusMenus && os(Linux)
+        tieMenu()
+        #endif
         // SDL_Event is at most 56 bytes and starts with its type; SDL_QUIT is 0x100.
         var event = [UInt64](repeating: 0, count: 8)
         // The renderer's logical size makes the mouse's place one within the part of the screen shown.
@@ -203,6 +246,10 @@ final class GuestScreenWindow {
     }
 
     deinit {
+        #if DBusMenus && os(Linux)
+        cacao_wayland_appmenu_destroy(windowMenu)
+        cacao_wayland_appmenu_manager_destroy(menuManager)
+        #endif
         quit()
         dlclose(library)
     }

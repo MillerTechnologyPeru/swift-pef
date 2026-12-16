@@ -43,7 +43,7 @@ struct ToolboxRuntime {
     private var probeCalls = GuestProbeCalls()
     private let gestalt = GuestGestalt.makeTable()
     /// The Resource Manager's chain of open resource files, over the File Manager's file system.
-    private let resourceChain: ResourceChain
+    let resourceChain: ResourceChain
     private(set) var lastResourceError: Int32 = 0
     /// The file number of the application's own resource file (CurApRefNum), 0 when it has none.
     private var applicationReference: Int16 = 0
@@ -63,6 +63,86 @@ struct ToolboxRuntime {
     /// BlueBox serves, exporting the imports the application resolved. BlueBox
     /// can't yet load other fragments, so no other library is available.
     private var fragments = CodeFragmentRegistry<UInt32>()
+    private var drawSprocket = GuestDrawSprocket()
+    private var rave = GuestRAVE()
+    var dialog: GuestDialog?
+
+    /// A color port for a dialog: over what the screen shows, at its depth.
+    mutating func dialogPort() throws(MacError) -> UInt32 {
+        if let port = drawSprocket.shownPort { return port }
+        return try GuestGWorlds.screenWorld(depth: GuestQuickDrawGlobals.screenDepth, &heap)
+    }
+
+    /// Puts what has been drawn where the host shows it, before waiting for input.
+    mutating func showScreen() { drawSprocket.present(&heap) }
+    private var inputSprocket = GuestInputSprocket()
+    var quickTime = GuestQuickTime()
+
+    /// A file's data fork.
+    func fileBytes(_ spec: FileSpec) throws(MacError) -> [UInt8] {
+        let reference = try fileManager.open(spec, permission: 1, resource: false)
+        defer { try? fileManager.close(reference) }
+        let size = try fileManager.size(reference)
+        var bytes: [UInt8] = []
+        do {
+            _ = try fileManager.read(reference, count: Int32(clamping: size)) { bytes = $0 }
+        } catch {
+            throw (error as? MacError) ?? .parameter
+        }
+        return bytes
+    }
+
+    /// Draws with a port, the current one for nil.
+    mutating func draw(into address: UInt32?, _ body: (Port) -> Void) throws(MacError) {
+        guard let screen else { throw .parameter }
+        _ = try ports.draw(on: screen, heap: &heap, into: address, body)
+    }
+
+    /// The calls on a picture's handle, drawn with Graphite's Picture.
+    private mutating func picture(_ name: String, frame: inout MORAInvocationFrame) -> Bool {
+        let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+        // A picture a program got from its resources stays theirs.
+        if name == "KillPicture" { return true }
+        heap.memory.clearFault()
+        do throws(MacError) {
+            let size = heap.handleSize(a[0])
+            guard size > 0 else { throw .parameter }
+            let picture = try Picture(bytes: try heap.memory.read(try heap.memory.load32(a[0]), count: Int(size)))
+            if name == "GetPictInfo" {
+                // GetPictInfo(picture, info, ...): its frame, resolution and depth; no palette or counts.
+                var info = [UInt8](repeating: 0, count: 104)
+                info.replaceSubrange(14 ..< 24, with: [0, 72, 0, 0, 0, 72, 0, 0, 0, 16])
+                info.replaceSubrange(24 ..< 32, with: GuestPortCodec.bytes(picture.frame))
+                try heap.memory.write(info, at: a[1])
+                frame.returnGPR = 0
+            } else {
+                let destination = GuestPortCodec.rect(try heap.memory.read(a[1], count: 8), 0)
+                guard let screen else { return false }
+                _ = try ports.draw(on: screen, heap: &heap) { picture.draw(in: $0, destination: destination) }
+            }
+        } catch {
+            heap.keepMemoryFault()
+            if let fault = heap.memoryFault { guestMemoryFault = fault; return false }
+            frame.returnGPR = UInt32(bitPattern: error.code)
+        }
+        return true
+    }
+
+    private var presented = ContinuousClock.now - .seconds(1)
+    private let started = ContinuousClock.now
+
+    /// Brings the screen up to date with a front buffer of another depth: after a frame, and at a program's
+    /// calls for input, no more than sixty times a second. Only a call can reach guest memory.
+    private mutating func presentScreen(at symbol: String) {
+        let frame = symbol == "Q3View_EndRendering"
+        guard frame || ["GetKeys", "Button", "GetNextEvent", "WaitNextEvent", "ModalDialog"].contains(symbol),
+              frame || ContinuousClock.now - presented >= .milliseconds(16) else { return }
+        presented = .now
+        drawSprocket.present(&heap)
+    }
+    #if QuickDraw3D
+    private var quickDraw3D = GuestQuickDraw3D()
+    #endif
     private var traps = GuestTrapTable()
     private var processes: ProcessManager
     private var notifications = NotificationManager()
@@ -172,9 +252,139 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
+        #if QuickDraw3D
+        if GuestQuickDraw3D.serves(symbol.library) {
+            if quickDraw3D.arena.base == 0 {
+                let size: UInt32 = 8 << 20
+                quickDraw3D.arena = GuestArena(base: heap.newPointer(size: Int32(size), clear: false), size: size)
+            }
+            if symbol.symbol == "Q3FSSpecStorage_New" {
+                let a = withUnsafeBytes(of: frame.gpr) { $0.load(as: UInt32.self) }
+                heap.memory.clearFault()
+                do throws(MacError) {
+                    let spec = try GuestFileManager.spec(try heap.memory.read(a, count: 70))
+                    let contents = try fileBytes(spec)
+                    frame.returnGPR = quickDraw3D.storage(contents)
+                } catch {
+                    heap.keepMemoryFault()
+                    if let fault = heap.memoryFault { guestMemoryFault = fault; return false }
+                    frame.returnGPR = 0
+                }
+                handledImportCount += 1
+                return true
+            }
+            if symbol.symbol == "Q3InteractiveRenderer_GetRAVEDrawContexts" {
+                // (renderer, contexts, engines, count, destroyCallback)
+                let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(4)) }
+                heap.memory.clearFault()
+                do throws(MacError) {
+                    let made = try rave.context(&heap)
+                    try heap.memory.write(GuestPortCodec.bytes(made.context), at: a[1])
+                    try heap.memory.write(GuestPortCodec.bytes(made.engine), at: a[2])
+                    try heap.memory.write(GuestPortCodec.bytes(UInt32(1)), at: a[3])
+                } catch {
+                    heap.keepMemoryFault()
+                    if let fault = heap.memoryFault { guestMemoryFault = fault }
+                    return false
+                }
+                frame.returnGPR = 1
+                handledImportCount += 1
+                return true
+            }
+            guard let readGuest, let writeGuest else { return false }
+            do throws(GuestQuickDraw3D.Fault) {
+                let guest = GuestQuickDraw3D.Memory(read: readGuest, write: writeGuest)
+                guard try quickDraw3D.dispatch(symbol.symbol, frame: &frame, memory: guest) else { return false }
+            } catch {
+                if case .memory(let address, let write) = error {
+                    guestMemoryFault = ToolboxMemoryFault(address: address, write: write)
+                }
+                return false
+            }
+            handledImportCount += 1
+            return true
+        }
+        #endif
+        // RAVE has no drawing engine here, so a program asking for one finds none.
+        if symbol.symbol == "QADeviceGetFirstEngine" || symbol.symbol == "QADeviceGetNextEngine" {
+            frame.returnGPR = 0
+            handledImportCount += 1
+            return true
+        }
+        if symbol.library == GuestInputSprocket.library {
+            guard inputSprocket.dispatch(symbol.symbol, frame: &frame, heap: &heap, input: input) == true else {
+                if let fault = heap.memoryFault { guestMemoryFault = fault }
+                return false
+            }
+            handledImportCount += 1
+            return true
+        }
+        presentScreen(at: symbol.symbol)
+        if Self.silentSoundCalls.contains(symbol.symbol) {
+            guard silentSoundCall(symbol.symbol, frame: &frame) else {
+                if let fault = heap.memoryFault { guestMemoryFault = fault }
+                return false
+            }
+            handledImportCount += 1
+            return true
+        }
+        // RAVE describes no engine: kQANotSupported.
+        if symbol.symbol == "QAEngineGestalt" {
+            frame.returnGPR = 1
+            handledImportCount += 1
+            return true
+        }
+        if ["GetNewDialog", "ModalDialog", "DisposeDialog", "GetDialogItem", "GetDialogItemText"].contains(symbol.symbol) {
+            guard dialogCall(symbol.symbol, frame: &frame) else {
+                if let fault = heap.memoryFault { guestMemoryFault = fault }
+                return false
+            }
+            handledImportCount += 1
+            return true
+        }
+        if symbol.library == GuestQuickTime.library || symbol.symbol == "CloseComponent" {
+            guard quickTimeCall(symbol.symbol, frame: &frame) == true else {
+                if let fault = heap.memoryFault { guestMemoryFault = fault }
+                return false
+            }
+            handledImportCount += 1
+            return true
+        }
+        if symbol.library == GuestDrawSprocket.library {
+            guard let screen = quickDraw.mainDevice,
+                  drawSprocket.dispatch(symbol.symbol, frame: &frame, heap: &heap, devices: &devices,
+                                        screen: screen) == true else {
+                if let fault = heap.memoryFault { guestMemoryFault = fault }
+                return false
+            }
+            handledImportCount += 1
+            return true
+        }
+        if symbol.library == GuestMathLib.library {
+            guard GuestMathLib.dispatch(symbol.symbol, frame: &frame) else { return false }
+            handledImportCount += 1
+            return true
+        }
         guard symbol.library == "InterfaceLib",
               symbol.symbolClass == .tVector || symbol.symbolClass == .code || symbol.symbolClass == .glue else {
             return false
+        }
+        if symbol.symbol == "Microseconds" {
+            // Microseconds(microTickCount): an UnsignedWide since the program started.
+            let address = withUnsafeBytes(of: frame.gpr) { $0.load(as: UInt32.self) }
+            let elapsed = started.duration(to: .now).components
+            let microseconds = UInt64(elapsed.seconds) * 1_000_000 + UInt64(elapsed.attoseconds / 1_000_000_000_000)
+            heap.memory.clearFault()
+            do {
+                try heap.memory.write(GuestPortCodec.bytes(UInt32(truncatingIfNeeded: microseconds >> 32))
+                                      + GuestPortCodec.bytes(UInt32(truncatingIfNeeded: microseconds)), at: address)
+            } catch {
+                heap.keepMemoryFault()
+                if let fault = heap.memoryFault { guestMemoryFault = fault }
+                return false
+            }
+            handledImportCount += 1
+            return true
         }
         if GraphiteClockImports.dispatch(symbol, frame: &frame, ticks: ticks) {
             handledImportCount += 1
@@ -227,6 +437,11 @@ struct ToolboxRuntime {
            windows.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, fonts: initializeFonts(),
                             input: input, resources: resourceChain) {
             quickDraw.currentPort = ports.currentPort
+            handledImportCount += 1
+            return true
+        }
+        if ["DrawPicture", "KillPicture", "GetPictInfo"].contains(symbol.symbol) {
+            guard picture(symbol.symbol, frame: &frame) else { return false }
             handledImportCount += 1
             return true
         }
@@ -348,8 +563,8 @@ struct ToolboxRuntime {
             } catch let error as MacError {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             } catch { return false }
-        case "FSpGetFInfo", "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "PBReadSync", "PBRead",
-             "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBHGetVolParmsSync", "GetVCBQHdr", "PBDTGetPath", "PBDTGetAPPLSync", "PBDTGetIconSync", "PBDTGetIconInfoSync", "PBDTGetCommentSync", "PBDirCreateSync", "PBHCreateSync", "PBCreateSync",
+        case "FSpGetFInfo", "FSpOpenDF", "FSpOpenRF", "FSClose", "FSRead", "GetEOF", "GetFPos", "SetFPos", "FSMakeFSSpec", "ResolveAlias", "PBReadSync", "PBRead",
+             "PBGetCatInfoSync", "PBGetCatInfo", "PBHGetVInfoSync", "PBGetVInfoSync", "PBHGetVolParmsSync", "GetVCBQHdr", "PBDTGetPath", "PBDTGetAPPLSync", "PBDTGetIconSync", "PBDTGetIconInfoSync", "PBDTGetCommentSync", "PBDirCreateSync", "DirCreate", "PBHCreateSync", "PBCreateSync",
              "PBDeleteSync", "PBHDeleteSync", "Create", "FSOpen", "FSpCreate", "FSpDirCreate", "FSpDelete", "FSpRename", "FSpCatMove",
              "FSpSetFLock", "FSpRstFLock":
             guard let readGuest, let writeGuest else { return false }
@@ -460,7 +675,7 @@ struct ToolboxRuntime {
             } catch {
                 frame.returnGPR = UInt32(bitPattern: error.code)
             }
-        case "StopAlert", "NoteAlert", "CautionAlert":
+        case "Alert", "StopAlert", "NoteAlert", "CautionAlert":
             guard resourceChain.current != 0, let dialogs, let screen = quickDraw.mainDevice else { return false }
             let arguments = withUnsafeBytes(of: frame.gpr) { bytes in
                 let registers = bytes.bindMemory(to: UInt32.self)
@@ -486,7 +701,7 @@ struct ToolboxRuntime {
                 return false
             }
             quickDraw.cursor.set(cursor)
-        case "GetResource", "Get1Resource", "GetCursor", "GetString", "GetNamedResource", "Get1NamedResource",
+        case "GetResource", "Get1Resource", "GetCursor", "GetPicture", "GetString", "GetNamedResource", "Get1NamedResource",
              "GetIndResource", "Get1IndResource":
             guard let writeGuest else { return false }
             let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
@@ -511,6 +726,7 @@ struct ToolboxRuntime {
                     found = try resourceChain.get(type: FourCharCode(a[0]), named: name, oneFile: oneFile)
                 case "GetIndResource", "Get1IndResource":
                     found = try resourceChain.get(type: FourCharCode(a[0]), index: Int(Int16(truncatingIfNeeded: a[1])), oneFile: oneFile)
+                case "GetPicture": found = try resourceChain.get(type: "PICT", id: Int16(truncatingIfNeeded: a[0]))
                 default:
                     found = try resourceChain.get(type: FourCharCode(a[0]), id: Int16(truncatingIfNeeded: a[1]), oneFile: oneFile)
                 }
@@ -858,11 +1074,36 @@ struct ToolboxRuntime {
         case "RecoverHandle":
             let pointer = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
             frame.returnGPR = heap.recoverHandle(pointer)
-        case "CompactMem":
+        case "CompactMem", "CompactMemSys":
+            // BlueBox's system zone is one it never allocates from, so its free space is the application's.
             frame.returnGPR = heap.compact()
-        case "PurgeMem":
+        case "PurgeMem", "PurgeMemSys":
             let size = withUnsafeBytes(of: frame.gpr) { Int32(bitPattern: $0.bindMemory(to: UInt32.self)[0]) }
             heap.purge(needing: size)
+        case "DisposeCTable":
+            heap.disposeHandle(withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] })
+        case "GetSoundHeaderOffset":
+            // GetSoundHeaderOffset(sndHandle, offset).
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(2)) }
+            guard let readGuest, let writeGuest, let master = readGuest(a[0], 4) else { return false }
+            let data = master.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            guard let bytes = readGuest(data, Int(max(0, heap.handleSize(a[0])))) else { return false }
+            do throws(MacError) {
+                let offset = UInt32(truncatingIfNeeded: try SoundResource.headerOffset(in: bytes))
+                guard writeGuest(a[1], (0 ..< 4).map { UInt8(truncatingIfNeeded: offset >> UInt32(24 - 8 * $0)) }) else { return false }
+                frame.returnGPR = 0
+            } catch {
+                frame.returnGPR = UInt32(bitPattern: Int32(error.code))
+            }
+        case "MaxMem":
+            // MaxMem(grow): the application zone is already at its limit, so it can grow by nothing.
+            let grow = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            guard let writeGuest else { return false }
+            guard writeGuest(grow, [0, 0, 0, 0]) else {
+                guestMemoryFault = ToolboxMemoryFault(address: grow, write: true)
+                return false
+            }
+            frame.returnGPR = heap.maxMem()
         case "MaxBlock":
             frame.returnGPR = heap.largestBlock
         case "MemError":
@@ -1173,6 +1414,15 @@ struct ToolboxRuntime {
                 return false
             }
             frame.returnGPR = 0
+        case "SndSoundManagerVersion":
+            // NumVersion of Sound Manager 3.6, a final release, as Mac OS 9 has: programs ask for 3.1 and up.
+            // It is a structure, so the PowerPC convention passes where to put it in r3.
+            guard let writeGuest else { return false }
+            let result = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
+            guard writeGuest(result, [0x03, 0x60, 0x80, 0x00]) else {
+                guestMemoryFault = ToolboxMemoryFault(address: result, write: true)
+                return false
+            }
         case "SysBeep":
             // No sound is made: BlueBox has no speaker to drive.
             break
@@ -1205,12 +1455,29 @@ struct ToolboxRuntime {
     /// GetSharedLibrary(libName, archType, loadFlags, &connID, &mainAddr, errName), with
     /// Graphite deciding the result. False leaves the call unsupported: a request Graphite
     /// answers by asking the host to prepare a fragment, which BlueBox can't yet do.
+    /// The libraries a program may ask for by name before using them, as it does of QuickDraw 3D. Each is
+    /// registered when first asked for, so the connections before it keep their numbers. QuickDraw 3D's name
+    /// is in MacRoman, where the trademark sign is 0xAA.
+    private mutating func registerServedLibrary(_ name: PascalString) {
+        var served = [GuestDrawSprocket.library, GuestInputSprocket.library, GuestQuickTime.library]
+            .map { Array($0.utf8) }
+        #if QuickDraw3D
+        served.append(Array("QuickDraw".utf8) + [0xAA] + Array(" 3D".utf8))
+        #endif
+        guard served.contains(name.bytes), (try? fragments.sharedLibrary(name: name, architecture: "pwpc", retain: false)) == nil
+        else { return }
+        _ = try? fragments.register(.init(libraryName: name, architecture: "pwpc", exports: []))
+    }
+
     private mutating func getSharedLibrary(_ a: [UInt32], read: (UInt32, Int) -> [UInt8]?,
                                            write: (UInt32, [UInt8]) -> Bool) throws -> Bool {
         typealias Coding = GuestAppleEventDescriptors
         let name = try GuestStringConversion.pascal(at: a[0], read: read)
-        let architecture = FourCharCode(a[1])
+        // kAnyCFragArch, '????', is the guest's own on Mac OS 9, the only one there is here. Graphite's registry
+        // follows Carbon's, which is asked for 'pwpc'.
+        let architecture = a[1] == 0x3F3F_3F3F ? "pwpc" : FourCharCode(a[1])
         let request: CodeFragmentRegistry<UInt32>.LibraryRequest
+        registerServedLibrary(name)
         do {
             if a[2] == 2 {
                 // kFindCFrag: an existing connection, without a new reference.
@@ -2021,6 +2288,26 @@ extension ToolboxRuntime {
                 try Coding.write(a[1], bytes: Coding.word(UInt32(bytes.count)), using: write)
             })
             if eof { frame.returnGPR = UInt32(bitPattern: MacError.endOfFile.code) }
+        case "DirCreate":
+            // DirCreate(vRefNum, parentDirID, directoryName, createdDirID).
+            let length = try Coding.read(a[2], count: 1, using: read)[0]
+            let item = PascalString(bytes: Array(try Coding.read(a[2], count: Int(length) + 1, using: read).dropFirst()))
+            let routed = try fileManager.route(volume: reference, directory: a[1], name: item)
+            guard routed.volume == GuestFileManager.scratchVolume else { throw MacError.writeProtected }
+            let (spec, _) = try fileManager.files.makeSpec(volume: routed.volume,
+                                                           directory: Int32(bitPattern: routed.directory), name: item)
+            let made = try fileManager.files.createDirectory(spec)
+            try Coding.write(a[3], bytes: Coding.word(fileManager.unrouted(made.rawValue)), using: write)
+        case "ResolveAlias":
+            // ResolveAlias(fromFile, alias, target, wasChanged): a classic alias record, found again by name among
+            // the program's own files.
+            let size = Int(max(0, heap.handleSize(a[1])))
+            let data = try Coding.read(a[1], count: 4, using: read).reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            let alias = try ClassicAlias(record: try Coding.read(data, count: size, using: read))
+            let from = a[0] == 0 ? nil : try GuestFileManager.spec(try Coding.read(a[0], count: FileSpecGuestCodec.byteCount, using: read))
+            let found = try alias.resolve(from: from, in: fileManager.catalog)
+            try Coding.write(a[2], bytes: GuestFileManager.bytes(found), using: write)
+            try Coding.write(a[3], bytes: [0], using: write)
         case "FSMakeFSSpec":
             // FSMakeFSSpec(vRefNum, dirID, fileName, spec): the spec is made even for a file that isn't there.
             let length = try Coding.read(a[2], count: 1, using: read)[0]

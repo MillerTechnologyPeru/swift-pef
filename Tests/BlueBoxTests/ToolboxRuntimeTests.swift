@@ -448,7 +448,7 @@ import Testing
     @Test func unknownGestaltSelectorLeavesResponseUntouched() {
         var runtime = ToolboxRuntime()
         var frame = MORAInvocationFrame()
-        withUnsafeMutableBytes(of: &frame.gpr) { $0.bindMemory(to: UInt32.self)[0] = 0x7174696D } // qtim
+        withUnsafeMutableBytes(of: &frame.gpr) { $0.bindMemory(to: UInt32.self)[0] = 0x73797331 } // sys1
         var wrote = false
         #expect(runtime.dispatch(symbol("Gestalt"), frame: &frame, writeGuest: { _, _ in wrote = true; return true }))
         #expect(!wrote)
@@ -471,8 +471,8 @@ import Testing
         #expect(table["ram "] == Int32(GuestHeap.byteCount))
         #expect(table["lram"] == Int32(GuestHeap.byteCount))
         #expect(table["qd  "] == 0)
-        for selector: UInt32 in [0x7174696D, 0x70706366, 0x73797331, 0x63617262] { // qtim, ppcf, sys1, carb
-            // No QuickTime, processor feature bitmap, modern OS version parts, or Carbon claim.
+        for selector: UInt32 in [0x70706366, 0x73797331, 0x63617262] { // ppcf, sys1, carb
+            // No processor feature bitmap, modern OS version parts, or Carbon claim.
             #expect(table[.init(rawValue: selector)] == nil)
         }
     }

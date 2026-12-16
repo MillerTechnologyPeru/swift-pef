@@ -14,6 +14,14 @@ enum GuestGestalt {
         // gestaltDragMgrPresent. A program that needs Mac OS 8.6 or later takes the Drag Manager for granted:
         // BBEdit reports an error on every click in its text without it.
         table.replace("drag", with: .value(1))
+        // QuickDraw 3D 1.6, served by swift-scene's: gestaltQD3DPresent, and its version, 'q3v '.
+        #if QuickDraw3D
+        table.replace("qd3d", with: .value(1))
+        table.replace("q3v ", with: .value(0x0001_0600))
+        #endif
+        // QuickTime 6.0, as a NumVersion in the high word: programs ask for 3.0 and up. Only the graphics
+        // importer draws; movies are over as soon as they start.
+        table.replace("qtim", with: .value(0x0600_8000))
         // Optional managers, CPU model/features, and unimplemented selectors remain undefined.
         return table
     }

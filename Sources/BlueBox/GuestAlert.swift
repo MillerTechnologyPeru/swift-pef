@@ -14,6 +14,10 @@ struct GuestAlert {
     let bounds: Rect
     let items: [Item]
 
+    init(id: Int16, bounds: Rect, items: [Item]) {
+        (self.id, self.bounds, self.items) = (id, bounds, items)
+    }
+
     init(id: Int16, resources: ResourceFile, parameters: [PascalString]) throws(MacError) {
         try self.init(id: id, lookup: { type, id throws(MacError) in try resources.bytes(type: type, id: id) },
                       parameters: parameters)
@@ -70,7 +74,12 @@ struct GuestAlert {
     }
 
     func draw(on screen: GraphicsDevice, fonts: FontRegistry, font: Int16) {
-        let port = Port(pixels: screen.pixels)
+        draw(in: Graphite.Port(pixels: screen.pixels), fonts: fonts, font: font)
+    }
+
+    func draw(in port: Graphite.Port, fonts: FontRegistry, font: Int16) {
+        let all = port.clipRegion
+        (port.foreColor, port.backColor) = (.black, .white)
         port.perform(.erase, rect: bounds)
         port.perform(.frame, rect: bounds)
         for item in items {
@@ -82,7 +91,7 @@ struct GuestAlert {
                                     runs: [TextRun(range: 0..<text.unicodeScalars.count, family: font)],
                                     fonts: fonts, width: Double(max(1, rect.width - 4)))
             layout.draw(in: port, at: Point(v: rect.top, h: Int16(clamping: Int(rect.left) + 2)))
-            port.clipRegion = Region(rect: screen.bounds)
+            port.clipRegion = all
         }
     }
 }

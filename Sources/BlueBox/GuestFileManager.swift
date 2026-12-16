@@ -5,6 +5,8 @@ struct GuestFile {
     let name: PascalString
     let dataFork: [UInt8]
     var resourceFork: [UInt8] = []
+    /// What a folder holds; nil for a file.
+    var contents: [GuestFile]? = nil
 }
 
 /// The guest's File Manager: Graphite's `FileSystem` over a `SnapshotCatalog` of the mounted files,
@@ -25,7 +27,8 @@ struct GuestFileManager {
     /// Files whose names HFS would refuse (empty, over 31 bytes, with a colon or a duplicate) aren't mounted.
     init(files: [GuestFile] = []) {
         func entry(_ file: GuestFile) -> SnapshotCatalog.Entry {
-            .file(SnapshotCatalog.File(name: file.name, dataFork: file.dataFork, resourceFork: file.resourceFork))
+            if let contents = file.contents { return .folder(file.name, contents.map(entry)) }
+            return .file(SnapshotCatalog.File(name: file.name, dataFork: file.dataFork, resourceFork: file.resourceFork))
         }
         var mounted: [SnapshotCatalog.Entry] = []
         var catalog: SnapshotCatalog?

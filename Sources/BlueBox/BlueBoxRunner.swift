@@ -123,6 +123,15 @@ enum BlueBoxRunner {
         try memory.commit(at: GuestQuickDrawGlobals.address, byteCount: Int(GuestQuickDrawGlobals.byteCount))
         regions.append(PPC32MemoryRegion(address: GuestQuickDrawGlobals.address,
                                         byteCount: GuestQuickDrawGlobals.byteCount, writable: true))
+        // A guest function that returns 0, for function pointers Toolbox structures must hold: its code,
+        // then its transition vector.
+        let nullFunction = GuestRAVE.nullFunctionAddress
+        try memory.commit(at: nullFunction, byteCount: 16)
+        for (index, word) in [0x3860_0000, 0x4E80_0020, nullFunction, 0].enumerated() {
+            memory.hostPointer(for: nullFunction + UInt32(index * 4))
+                .storeBytes(of: word.bigEndian, toByteOffset: 0, as: UInt32.self)
+        }
+        regions.append(PPC32MemoryRegion(address: nullFunction, byteCount: 16, writable: false, executable: true))
         var importedAddresses = [UInt32](repeating: 0, count: importCount)
         var imports: [GuestImport] = []
         var libraryNames: [UInt32: String] = [:]

@@ -4,6 +4,8 @@
 #include <sys/mman.h>
 
 static int mapped;
+/* What the page is left as between updates. */
+static int protection = PROT_READ;
 
 int mora_low_memory_map(void) {
     if (mapped) { return 1; }
@@ -15,17 +17,25 @@ int mora_low_memory_map(void) {
     return 1;
 }
 
+int mora_low_memory_allow_writes(void) {
+    if (!mapped || mprotect((void *)LOWMEM_BASE_ADDRESS, LOWMEM_PAGE_SIZE, PROT_READ | PROT_WRITE) != 0) { return 0; }
+    protection = PROT_READ | PROT_WRITE;
+    return 1;
+}
+
 void mora_low_memory_set_time(uint32_t seconds) {
     if (!mapped) { return; }
-    /* Read-only except while it is brought up to date, so a program's stray null write still faults. */
+    /* Read-only except while it is brought up to date, so a program's stray null write still faults, unless
+     * writes were allowed. */
     if (mprotect((void *)LOWMEM_BASE_ADDRESS, LOWMEM_PAGE_SIZE, PROT_READ | PROT_WRITE) != 0) { return; }
     *(volatile uint32_t *)LM_TIME_OFFSET = seconds;
-    mprotect((void *)LOWMEM_BASE_ADDRESS, LOWMEM_PAGE_SIZE, PROT_READ);
+    mprotect((void *)LOWMEM_BASE_ADDRESS, LOWMEM_PAGE_SIZE, protection);
 }
 
 #else
 
 int mora_low_memory_map(void) { return 0; }
+int mora_low_memory_allow_writes(void) { return 0; }
 void mora_low_memory_set_time(uint32_t seconds) { (void)seconds; }
 
 #endif

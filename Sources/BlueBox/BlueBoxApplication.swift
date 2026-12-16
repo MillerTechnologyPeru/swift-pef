@@ -24,14 +24,20 @@ struct BlueBoxApplication {
         if let native = try nativeResourceFork(path: path) {
             return BlueBoxApplication(dataFork: data, resourceFork: native)
         }
+        return BlueBoxApplication(dataFork: data, resourceFork: try sidecarResourceFork(of: url))
+    }
+
+    /// A file's resource fork: the native one, or else its AppleDouble sidecar's.
+    static func resourceFork(path: String) throws -> [UInt8]? {
+        try nativeResourceFork(path: path) ?? sidecarResourceFork(of: URL(fileURLWithPath: path))
+    }
+
+    private static func sidecarResourceFork(of url: URL) throws -> [UInt8]? {
         let sidecar = url.deletingLastPathComponent().appendingPathComponent("._" + url.lastPathComponent)
-        guard FileManager.default.fileExists(atPath: sidecar.path) else {
-            return BlueBoxApplication(dataFork: data, resourceFork: nil)
-        }
-        let fork = try Data(contentsOf: sidecar).withUnsafeBytes { bytes in
+        guard FileManager.default.fileExists(atPath: sidecar.path) else { return nil }
+        return try Data(contentsOf: sidecar).withUnsafeBytes { bytes in
             try AppleDoubleReader.resourceFork(in: bytes).map { Array($0) }
         }
-        return BlueBoxApplication(dataFork: data, resourceFork: fork)
     }
 
     private static func nativeResourceFork(path: String) throws -> [UInt8]? {

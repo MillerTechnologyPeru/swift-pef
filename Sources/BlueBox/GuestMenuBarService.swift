@@ -13,6 +13,12 @@ final class GuestMenuBarService: @unchecked Sendable {
     private var snapshot = GuestMenuSnapshot(menus: [])
     private var exporter: DBusMenuExporter?
     private var pending: GuestMenuSnapshot?
+    private var busName: String?
+
+    /// Where the menus are served, once the bus is reached: what a window is tied to.
+    var address: (service: String, path: String)? {
+        lock.withLock { busName }.map { ($0, AppMenuDiscovery.path.rawValue) }
+    }
 
     init(appID: String, choices: MenuChoiceQueue) {
         self.choices = choices
@@ -45,6 +51,9 @@ final class GuestMenuBarService: @unchecked Sendable {
         }
         if let latest { await exporter.update(Self.tree(of: latest)) }
         _ = try? await AppMenuDiscovery.claimName(forAppID: appID, on: connection)
+        if let name = await connection.uniqueName {
+            lock.withLock { busName = name.rawValue }
+        }
     }
 
     /// The bar as a menu tree: a submenu for each menu, its items inside.

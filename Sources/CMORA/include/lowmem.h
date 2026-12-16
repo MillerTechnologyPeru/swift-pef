@@ -17,6 +17,10 @@
 /// above zero.
 int mora_low_memory_map(void);
 
+/// Leaves the mapped page writable, as Mac OS 9 does: there a program's write through a null pointer goes
+/// unnoticed, and some rely on it. Returns 0 if the page isn't mapped.
+int mora_low_memory_allow_writes(void);
+
 /// Stores the Time global. Does nothing if the page isn't mapped.
 void mora_low_memory_set_time(uint32_t seconds);
 

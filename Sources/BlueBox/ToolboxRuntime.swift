@@ -2313,10 +2313,11 @@ extension ToolboxRuntime {
             // FSMakeFSSpec(vRefNum, dirID, fileName, spec): the spec is made even for a file that isn't there.
             let length = try Coding.read(a[2], count: 1, using: read)[0]
             let item = PascalString(bytes: Array(try Coding.read(a[2], count: Int(length) + 1, using: read).dropFirst()))
-            let routed = try fileManager.route(volume: reference, directory: a[1], name: item)
+            let target = try fileManager.walk(volume: reference, directory: a[1], path: item)
+            let routed = try fileManager.route(volume: reference, directory: target.directory, name: target.name)
             let (spec, exists) = routed.volume == GuestFileManager.scratchVolume
-                ? try fileManager.files.makeSpec(volume: routed.volume, directory: Int32(bitPattern: routed.directory), name: item)
-                : try fileManager.catalog.makeSpec(volume: routed.volume, directory: DirectoryID(routed.directory), name: item)
+                ? try fileManager.files.makeSpec(volume: routed.volume, directory: Int32(bitPattern: routed.directory), name: target.name)
+                : try fileManager.catalog.makeSpec(volume: routed.volume, directory: DirectoryID(routed.directory), name: target.name)
             try Coding.write(a[3], bytes: GuestFileManager.bytes(fileManager.unrouted(spec)), using: write)
             if !exists { throw MacError.fileNotFound }
         default: throw MacError.unimplemented

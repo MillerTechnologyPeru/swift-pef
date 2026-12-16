@@ -90,6 +90,29 @@ struct GuestFileManager {
         }
     }
 
+    /// The folder and name a partial pathname ends at on the scratch volume, whose calls take only plain
+    /// names: each folder on the way has to be there (dirNFErr). Anything else comes back as given, the
+    /// catalog taking paths itself and `route` refusing what neither takes.
+    func walk(volume: Int16, directory: UInt32, path: PascalString) throws(MacError)
+        -> (directory: UInt32, name: PascalString) {
+        let parts = path.bytes.split(separator: UInt8(ascii: ":"), omittingEmptySubsequences: false)
+            .map { PascalString(bytes: Array($0)) }
+        // A leading colon and then plain names: no step up, and no volume's name.
+        guard volume == Self.scratchVolume, parts.count > 2, parts[0].bytes.isEmpty,
+              parts.dropFirst().allSatisfy(Self.isPlainName) else { return (directory, path) }
+        var directory = directory
+        for folder in parts[1 ..< parts.count - 1] {
+            let routed = try route(volume: volume, directory: directory, name: folder)
+            let (spec, exists) = try files.makeSpec(volume: routed.volume, directory: Int32(bitPattern: routed.directory),
+                                                    name: folder)
+            guard exists, let host = files.path(of: spec), let id = files.directoryID(ofFolder: host) else {
+                throw .directoryNotFound
+            }
+            directory = unrouted(id.rawValue)
+        }
+        return (directory, parts[parts.count - 1])
+    }
+
     /// A spec from the guest, as Graphite takes it.
     func route(_ spec: FileSpec, allowingPath: Bool = false) throws(MacError) -> FileSpec {
         let routed = try route(volume: spec.volume, directory: spec.parent.rawValue, name: spec.name, allowingPath: allowingPath)

@@ -4,7 +4,7 @@ import Graphite
 /// The Graphics Device Manager's list, which holds one device: the 32-bit screen, as the main device.
 struct GuestDevices {
     static let symbols: Set<String> = [
-        "GetMainDevice", "GetDeviceList", "GetMaxDevice", "GetNextDevice", "TestDeviceAttribute",
+        "GetMainDevice", "DMGetGDeviceByDisplayID", "GetDeviceList", "GetMaxDevice", "GetNextDevice", "TestDeviceAttribute",
     ]
 
     /// gdFlags as Mac OS 9.2.2 gave its 32-bit main screen (GWorldCapture.c): a color device, the main screen,
@@ -23,6 +23,10 @@ struct GuestDevices {
             case "GetMainDevice", "GetDeviceList", "GetMaxDevice":
                 // The one screen holds the largest part of any rectangle.
                 frame.returnGPR = try main(&heap)
+            case "DMGetGDeviceByDisplayID":
+                // DMGetGDeviceByDisplayID(displayID, outDevice, failToMain): the one screen is every ID's.
+                try heap.memory.write(GuestPortCodec.bytes(try main(&heap)), at: a[1])
+                frame.returnGPR = 0
             case "GetNextDevice":
                 frame.returnGPR = 0
             case "TestDeviceAttribute":
@@ -38,6 +42,18 @@ struct GuestDevices {
             frame.returnGPR = 0
         }
         return true
+    }
+
+    /// The main device's PixMap record, which says how deep the screen is and where its pixels are.
+    mutating func screenPixMap(_ heap: inout GuestHeap) throws(MacError) -> [UInt8] {
+        let map = try heap.memory.load32(try heap.memory.load32(try main(&heap)) &+ 22)
+        return try heap.memory.read(try heap.memory.load32(map), count: GuestPortCodec.pixMapByteCount)
+    }
+
+    /// Makes the main device's PixMap another's, as a switch of display mode does.
+    mutating func setScreenPixMap(_ record: [UInt8], _ heap: inout GuestHeap) throws(MacError) {
+        let map = try heap.memory.load32(try heap.memory.load32(try main(&heap)) &+ 22)
+        try heap.memory.write(record, at: try heap.memory.load32(map))
     }
 
     mutating func main(_ heap: inout GuestHeap) throws(MacError) -> UInt32 {

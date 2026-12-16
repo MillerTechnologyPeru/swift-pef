@@ -128,6 +128,20 @@ import Testing
         #expect(guest.read(0x500, 17) == [UInt8](repeating: 0, count: 16) + [0xAA])
     }
 
+    @Test func aPartialPathIsFollowedOnTheWritableVolume() throws {
+        let guest = try Guest()
+        _ = guest.write(0x300, [8] + Array("Nanosaur".utf8))
+        _ = guest.write(0x320, [20] + Array(":Nanosaur:HighScores".utf8))
+        _ = guest.write(0x340, [13] + Array(":Missing:File".utf8))
+        let scratch = UInt32(bitPattern: -101)
+        #expect(guest.call("DirCreate", [scratch, 0, 0x300, 0x500]) == 0)
+        // The folder is there and the file isn't: fnfErr, with a spec naming the file in that folder.
+        #expect(Int32(bitPattern: guest.call("FSMakeFSSpec", [scratch, 0, 0x320, 0x400])) == -43)
+        #expect(guest.read(0x402, 4) == guest.read(0x500, 4))
+        #expect(guest.read(0x406, 11) == [10] + Array("HighScores".utf8))
+        #expect(Int32(bitPattern: guest.call("FSMakeFSSpec", [scratch, 0, 0x340, 0x400])) == -120)
+    }
+
     @Test func theA5WorldPointsToThePort() throws {
         let guest = try Guest()
         guest.start()

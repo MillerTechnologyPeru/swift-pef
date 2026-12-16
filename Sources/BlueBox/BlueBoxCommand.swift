@@ -34,6 +34,15 @@ struct BlueBoxCommand: ParsableCommand {
         """)
     var window = false
 
+    @Flag(help: "Mount the rest of the application's folder beside it, read-only, for a program with data files.")
+    var mountFolder = false
+
+    @Flag(help: """
+        Let the program write to low memory, as Mac OS 9 does, for one that writes through a null pointer \
+        and goes on (native PPC32 Linux).
+        """)
+    var writableLowMemory = false
+
     @Flag(help: "Print each Toolbox import as it is called.")
     var traceImports = false
 
@@ -53,6 +62,7 @@ struct BlueBoxCommand: ParsableCommand {
             let application = try BlueBoxApplication.load(path: path)
             let file = GuestFile(name: FileNames.specName(URL(fileURLWithPath: path).lastPathComponent, id: 16),
                                  dataFork: Array(application.dataFork), resourceFork: application.resourceFork ?? [])
+            let folder = mountFolder ? try GuestFile.siblings(ofApplication: path) : []
             #if arch(powerpc)
             guard maxInstructions == nil else {
                 throw BlueBoxError.invalidArguments("Native PPC32 execution does not support instruction limits")
@@ -61,7 +71,7 @@ struct BlueBoxCommand: ParsableCommand {
             let toolboxMemory = try NativeToolboxMemory()
             // Not required to launch: only a program that reads a low-memory global needs it.
             func mapLowMemory() {
-                if !NativeToolbox.mapLowMemory() {
+                if !NativeToolbox.mapLowMemory(writable: writableLowMemory) {
                     FileHandle.standardError.write(Data(("bluebox: no low memory (vm.mmap_min_addr is above 0); "
                         + "a program that reads it will crash\n").utf8))
                 }
@@ -70,7 +80,7 @@ struct BlueBoxCommand: ParsableCommand {
             // pointer for one it can follow while it sets up, and crashes.
             if !window { mapLowMemory() }
             let resources = try application.resourceFork.map { try ResourceFile(bytes: $0) }
-            var toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file])
+            var toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file] + folder)
             let fragmentName = file.name
             let showsWindow = window
             let presentation = GuestScreenWindow.Presentation(
@@ -100,6 +110,9 @@ struct BlueBoxCommand: ParsableCommand {
                         screenWindow = try GuestScreenWindow(screen: toolboxMemory.screenPixels,
                                                              title: "BlueBox",
                                                              presentation: presentation)
+                        #if DBusMenus && os(Linux)
+                        screenWindow?.showsMenus(of: menuBar)
+                        #endif
                         mapLowMemory()
                     } catch {
                         windowError = error
@@ -146,7 +159,7 @@ struct BlueBoxCommand: ParsableCommand {
                                         resolveData: NativeToolbox.resolveData,
                                         additionalRegions: toolboxMemory.regions,
                                         prepared: { image in
-                    toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file],
+                    toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file] + folder,
                                             image: image, name: fragmentName)
                     loadedImage = image
                     // A tick is about a sixtieth of a second. Capped so the window stays answered, and cut
@@ -205,7 +218,7 @@ struct BlueBoxCommand: ParsableCommand {
             let report = try application.dataFork.withUnsafeBytes { bytes in
                 try BlueBoxRunner.run(bytes: bytes, resourceFork: application.resourceFork,
                                      captureFramebuffer: framebufferPath != nil,
-                                     applicationFile: file,
+                                     files: folder, applicationFile: file,
                                      entry: entry, maxInstructions: limit, traceImports: traceImports)
             }
             print("Loaded \(report.sectionCount) sections; entry=\(hex(report.codeAddress)), toc=\(hex(report.toc)), sp=\(hex(report.initialStackPointer))")

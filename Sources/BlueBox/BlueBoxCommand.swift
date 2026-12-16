@@ -83,6 +83,9 @@ struct BlueBoxCommand: ParsableCommand {
             var toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file] + folder)
             let fragmentName = file.name
             let showsWindow = window
+            #if os(Linux)
+            if showsWindow { toolbox.onSound { SDLAudioOutput() } }
+            #endif
             let presentation = GuestScreenWindow.Presentation(
                 environment: ProcessInfo.processInfo.environment["BLUEBOX_DESKTOP"])
             #if DBusMenus && os(Linux)
@@ -161,6 +164,9 @@ struct BlueBoxCommand: ParsableCommand {
                                         prepared: { image in
                     toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file] + folder,
                                             image: image, name: fragmentName)
+                    #if os(Linux)
+                    if showsWindow { toolbox.onSound { SDLAudioOutput() } }
+                    #endif
                     loadedImage = image
                     // A tick is about a sixtieth of a second. Capped so the window stays answered, and cut
                     // short by the window's input.

@@ -57,7 +57,7 @@ struct ToolboxRuntime {
     private(set) var pendingAlert: GuestAlert?
     let appleEventHandlers = GuestAppleEventHandlers()
     private var routineDescriptors: Set<UInt32> = []
-    private let fileManager: GuestFileManager
+    let fileManager: GuestFileManager
     /// Graphite's Code Fragment Manager, with the application registered
     /// as connection 1 when its exports are known, then InterfaceLib, which
     /// BlueBox serves, exporting the imports the application resolved. BlueBox
@@ -76,6 +76,7 @@ struct ToolboxRuntime {
     /// Puts what has been drawn where the host shows it, before waiting for input.
     mutating func showScreen() { drawSprocket.present(&heap) }
     private var inputSprocket = GuestInputSprocket()
+    var sound = GuestSound()
     var quickTime = GuestQuickTime()
 
     /// A file's data fork.
@@ -320,8 +321,8 @@ struct ToolboxRuntime {
             return true
         }
         presentScreen(at: symbol.symbol)
-        if Self.silentSoundCalls.contains(symbol.symbol) {
-            guard silentSoundCall(symbol.symbol, frame: &frame) else {
+        if Self.soundCalls.contains(symbol.symbol) {
+            guard soundCall(symbol.symbol, frame: &frame) else {
                 if let fault = heap.memoryFault { guestMemoryFault = fault }
                 return false
             }

@@ -1,5 +1,6 @@
 import CMORA
 import Graphite
+import GraphiteSound
 #if canImport(Glibc)
 import Foundation
 import Glibc
@@ -162,6 +163,8 @@ struct NativeToolbox {
     var menuChoices: MenuChoiceQueue { runtime.menuChoices }
     /// Tells the observer of the guest's menus when they change.
     mutating func onMenus(_ observer: @escaping @Sendable (GuestMenuSnapshot) -> Void) { runtime.menuObserver = observer }
+    /// Plays the guest's sounds through the device this opens.
+    mutating func onSound(_ open: @escaping () -> (any AudioOutput)?) { runtime.sound.makeOutput = open }
     mutating func onWaitForInput(_ wait: @escaping () -> [HostInput]?) { runtime.waitForInput = wait }
 
     /// The guest routine the last call asked to have run, if it asked for one. The caller runs it, with the

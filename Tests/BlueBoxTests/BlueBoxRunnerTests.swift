@@ -478,7 +478,7 @@ import PEFKit
 
     @Test func guestGestaltCallWritesResponseAndReportsErrors() throws {
         for scenario in 0..<3 {
-            let selector: UInt32 = scenario == 1 ? 0x7174696D : 0x73797361 // qtim or sysa
+            let selector: UInt32 = scenario == 1 ? 0x73797331 : 0x73797361 // sys1 or sysa
             var code: [UInt32] = [0x7FC802A6, 0x3BE20028,
                                   0x3C600000 | (selector >> 16), 0x60630000 | (selector & 0xFFFF)]
             code += [scenario == 2 ? 0x38800000 : 0x389F0000,

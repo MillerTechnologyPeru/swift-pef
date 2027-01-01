@@ -79,7 +79,8 @@ enum BlueBoxRunner {
         files: [GuestFile] = [],
         applicationFile: GuestFile? = nil,
         entry: BlueBoxEntry = .main, maxInstructions: Int = 100_000,
-        traceImports: Bool = false, keepGoing: Bool = false
+        traceImports: Bool = false, keepGoing: Bool = false, inputScript: GuestInputScript? = nil,
+        hostFonts: FontFinder? = nil
     ) throws -> BlueBoxRunReport {
         #if arch(powerpc)
         throw BlueBoxError.nativeExecutionUnavailable
@@ -250,10 +251,32 @@ enum BlueBoxRunner {
         // Only the global itself is readable, so a nil pointer still faults.
         try memory.commit(at: GuestLowMemory.time, byteCount: 4)
         regions.append(PPC32MemoryRegion(address: GuestLowMemory.time, byteCount: 4, writable: false))
+        // The mouse's globals are the program's to write, to move the cursor.
+        try memory.commit(at: GuestLowMemory.mouse, byteCount: GuestLowMemory.mouseByteCount)
+        regions.append(PPC32MemoryRegion(address: GuestLowMemory.mouse, byteCount: UInt32(GuestLowMemory.mouseByteCount),
+                                        writable: true))
+        try memory.commit(at: GuestLowMemory.cursorNew, byteCount: GuestLowMemory.cursorByteCount)
+        regions.append(PPC32MemoryRegion(address: GuestLowMemory.cursorNew,
+                                        byteCount: UInt32(GuestLowMemory.cursorByteCount), writable: true))
         func updateLowMemory() {
             GuestLowMemory.timeBytes.withUnsafeBytes {
                 memory.hostPointer(for: GuestLowMemory.time).copyMemory(from: $0.baseAddress!, byteCount: $0.count)
             }
+        }
+        /// The mouse the program moved is the mouse; then the globals say where the mouse is.
+        func updateMouse(_ toolbox: inout ToolboxRuntime) {
+            let mouse = memory.hostPointer(for: GuestLowMemory.mouse)
+            let cursor = memory.hostPointer(for: GuestLowMemory.cursorNew)
+            let written = Array(UnsafeRawBufferPointer(start: mouse, count: GuestLowMemory.mouseByteCount))
+            if let moved = GuestLowMemory.movedMouse(mouse: written, cursorNew: cursor.load(as: UInt8.self),
+                                                     from: toolbox.input.mouse) {
+                toolbox.receive(.mouseMoved(moved))
+            }
+            GuestLowMemory.mouseBytes(toolbox.input.mouse).withUnsafeBytes {
+                mouse.copyMemory(from: $0.baseAddress!, byteCount: $0.count)
+            }
+            cursor.storeBytes(of: 0, as: UInt8.self)
+            cursor.storeBytes(of: 0xFF, toByteOffset: 1, as: UInt8.self)
         }
         updateLowMemory()
         let resources = try resourceFork.map { try ResourceFile(bytes: $0) }
@@ -267,6 +290,8 @@ enum BlueBoxRunner {
                                      resources: resources, files: files + (applicationFile.map { [$0] } ?? []),
                                      fragmentSymbols: fragmentSymbols, interfaceLibExports: interfaceLibExports)
         toolbox.keepsGoing = keepGoing
+        toolbox.inputScript = inputScript
+        toolbox.hostFonts = hostFonts
         var executionEntry = entry
         var execution = regions.withUnsafeBufferPointer { regions in
             let budget = GuestInstructionBudget(maxInstructions)
@@ -284,8 +309,8 @@ enum BlueBoxRunner {
                         if initializing { state.gpr[3] = GuestFragmentContext.address }
                     },
                     takeCallback: { toolbox.takeAppleEventCallback() },
-                    completeCallback: {
-                        toolbox.completeAppleEventCallback(read: { address, count in
+                    completeCallback: { answer in
+                        toolbox.completeAppleEventCallback(result: answer, read: { address, count in
                             guard count >= 0, regions.contains(where: { $0.contains(address, byteCount: count) }) else { return nil }
                             return Array(UnsafeRawBufferPointer(start: memory.hostPointer(for: address), count: count))
                         }, write: { address, bytes in
@@ -299,6 +324,7 @@ enum BlueBoxRunner {
                     dispatchImport: { index, frame in
                         guard Int(index) < imports.count else { return false }
                         updateLowMemory()
+                        updateMouse(&toolbox)
                         if traceImports {
                             let arguments = withUnsafeBytes(of: frame.gpr) {
                                 $0.bindMemory(to: UInt32.self).prefix(4).map { String($0, radix: 16) }

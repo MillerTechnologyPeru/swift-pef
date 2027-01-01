@@ -44,6 +44,9 @@ final class GuestWindows {
     /// What each window's frame last looked like on the screen.
     var drawn: [UInt32: DrawnFrame] = [:]
     private var entries: [UInt32: Entry] = [:]
+    /// The 'WIND' resource each window GetNewCWindow made came from, which is the ID of its palette's
+    /// 'pltt' resource.
+    private(set) var paletteIDs: [UInt32: Int16] = [:]
     /// The activate events still to be given, one of each as the Window Manager held them.
     private var pendingDeactivate: UInt32?
     private var pendingActivate: UInt32?
@@ -85,7 +88,7 @@ final class GuestWindows {
 
     static let symbols: Set<String> = [
         "NewWindow", "DisposeWindow", "CloseWindow", "FrontWindow", "ShowWindow", "HideWindow", "ShowHide",
-        "SelectWindow", "SendBehind", "HiliteWindow", "MoveWindow", "SizeWindow", "SetWTitle", "GetWTitle",
+        "SelectWindow", "SendBehind", "BringToFront", "HiliteWindow", "MoveWindow", "SizeWindow", "SetWTitle", "GetWTitle",
         "SetWRefCon", "GetWRefCon", "GetWVariant", "BeginUpdate", "EndUpdate", "InvalRect", "ValidRect",
         "InvalRgn", "ValidRgn", "NewCWindow", "FindWindow", "DragWindow", "GrowWindow", "TrackGoAway", "LMGetWindowList",
         "GetNewWindow", "GetNewCWindow",
@@ -200,6 +203,7 @@ final class GuestWindows {
                                         hasGoAway: a[6] & 0xFF != 0, referenceConstant: a[7])
                 guard let window = try newWindow(template, storage: a[0], behind: a[5],
                                                  color: symbol == "NewCWindow", &heap) else { return false }
+                paletteIDs[window] = nil
                 frame.returnGPR = window
             case "GetNewWindow", "GetNewCWindow":
                 // GetNewWindow(windowID, wStorage, behind): nil for a template that isn't there.
@@ -208,6 +212,7 @@ final class GuestWindows {
                       let template = Template(resource: bytes) else { return true }
                 guard let window = try newWindow(template, storage: a[1], behind: a[2],
                                                  color: symbol == "GetNewCWindow", &heap) else { return false }
+                paletteIDs[window] = symbol == "GetNewCWindow" ? Int16(truncatingIfNeeded: a[0]) : nil
                 frame.returnGPR = window
             case "FindWindow":
                 // FindWindow(thePoint, window): the point is passed by value, v in the high half.
@@ -267,6 +272,7 @@ final class GuestWindows {
                     if wasFront { try activate(front, replacing: a[0], &heap) }
                 case "ShowHide": try showHide(a[0], window, a[1] & 0xFF != 0, &heap)
                 case "SelectWindow": try select(a[0], window, &heap)
+                case "BringToFront": window.bringToFront()
                 case "SendBehind":
                     // Behind no window is behind them all.
                     if let other = a[1] == 0 ? manager.windows.last : entries[a[1]]?.window { window.sendBehind(other) }
@@ -332,6 +338,13 @@ final class GuestWindows {
 
     /// A port to draw a window's content in, as its controls are, and where the content's top left is;
     /// nil for a window that isn't shown.
+    /// Adds a rectangle of a window's content, in the window's coordinates, to what it has to draw again.
+    func invalidate(_ local: Rect, in address: UInt32) {
+        guard let window = entries[address]?.window else { return }
+        let origin = window.uncollapsedContentBounds.topLeft
+        window.invalidate(local.offsetBy(dh: origin.h, dv: origin.v))
+    }
+
     func contentPort(of address: UInt32) -> (port: Port, origin: Point)? {
         guard let window = entries[address]?.window, window.isVisible,
               let port = screenPort(window.contentRegion, of: window) else { return nil }

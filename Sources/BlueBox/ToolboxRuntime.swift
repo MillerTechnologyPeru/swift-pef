@@ -41,6 +41,7 @@ struct ToolboxRuntime {
     private var scrap = GuestScrap()
     private var devices = GuestDevices()
     private var probeCalls = GuestProbeCalls()
+    private var palettes = GuestPalettes()
     private let gestalt = GuestGestalt.makeTable()
     /// The Resource Manager's chain of open resource files, over the File Manager's file system.
     let resourceChain: ResourceChain
@@ -172,6 +173,25 @@ struct ToolboxRuntime {
     private var hiliteMode: UInt8 = 0xFF
     /// Waits for more of the host's input, for a call that follows the mouse. Nil when none can come.
     var waitForInput: () -> [HostInput]? = { nil }
+    /// Input to give the program in place of a person's.
+    /// Finds the host's fonts, for the families other than the system font: Times, Geneva and the rest are
+    /// the host's of those names, or its nearest. With none, every family is drawn with the built-in face.
+    /// It has to be set before the first call that uses a font.
+    var hostFonts: FontFinder?
+    /// The calls that look at the event queue, before which an event PPostEvent gave an element for is posted.
+    private static let eventQueueCalls: Set<String> = [
+        "WaitNextEvent", "GetNextEvent", "EventAvail", "OSEventAvail", "GetOSEvent", "FlushEvents",
+    ]
+    /// The ports with a picture open, whose pen OpenPicture hid.
+    private var openPictures: Set<UInt32> = []
+    /// The queue elements PPostEvent gave out, whose events aren't posted yet.
+    private var postedElements: [UInt32] = []
+    var inputScript: GuestInputScript? {
+        didSet {
+            guard let inputScript else { return }
+            waitForInput = { inputScript.nextWhileTracking() }
+        }
+    }
 
     /// Menu items chosen outside the guest, as in a desktop's menu bar, from any thread.
     let menuChoices = MenuChoiceQueue()
@@ -234,6 +254,27 @@ struct ToolboxRuntime {
     mutating func dispatch(_ symbol: GuestImport, frame: inout MORAInvocationFrame,
                            readGuest: ((UInt32, Int) -> [UInt8]?)? = nil,
                            writeGuest: ((UInt32, [UInt8]) -> Bool)? = nil) -> Bool {
+        // The events PPostEvent gave elements for, as the program left the elements.
+        if !postedElements.isEmpty, Self.eventQueueCalls.contains(symbol.symbol) {
+            for element in postedElements {
+                let count = Int(GuestPostedEvent.byteCount)
+                if let bytes = readGuest?(element, count), bytes.count == count {
+                    events.post(GuestPostedEvent.event(bytes))
+                }
+                heap.disposePointer(element)
+            }
+            postedElements = []
+        }
+        // A program opened from the Finder comes to the front once it asks the Event Manager for an event.
+        if ["WaitNextEvent", "GetNextEvent", "EventAvail"].contains(symbol.symbol) {
+            try? processes.bringToFront(processes.currentProcess())
+        }
+        if let inputScript, inputScript.screen == nil { inputScript.screen = screen }
+        if let inputScript, ["WaitNextEvent", "GetNextEvent"].contains(symbol.symbol),
+           events.next(mask: 0xFFFF, remove: false) == nil {
+            // The script's next step, when the program asks for an event and has none waiting.
+            for event in inputScript.next() { receive(event) }
+        }
         if dispatchServed(symbol, frame: &frame, readGuest: readGuest, writeGuest: writeGuest) { return true }
         // A served call that refused, a fault and the program's exit still end the run.
         guard keepsGoing, !hasExited, guestMemoryFault == nil,
@@ -385,7 +426,7 @@ struct ToolboxRuntime {
             return true
         }
         if symbol.library == GuestMathLib.library {
-            guard GuestMathLib.dispatch(symbol.symbol, frame: &frame) else { return false }
+            guard GuestMathLib.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
             handledImportCount += 1
             return true
         }
@@ -431,14 +472,20 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
+        if symbol.symbol == "FindControl" {
+            guard findControl(frame: &frame) else { return false }
+            handledImportCount += 1
+            return true
+        }
         if symbol.symbol == "TrackControl" {
-            guard trackControl(frame: &frame) else { return false }
+            guard trackDefinition(frame: &frame) || trackControl(frame: &frame) else { return false }
             handledImportCount += 1
             return true
         }
         if let windows, GuestControls.symbols.contains(symbol.symbol) {
             guard controls.dispatch(symbol.symbol, frame: &frame, heap: &heap, windows: windows,
                                     resources: resourceChain) else { return false }
+            askDefinitions(after: symbol.symbol, frame: &frame)
             handledImportCount += 1
             return true
         }
@@ -461,6 +508,35 @@ struct ToolboxRuntime {
            windows.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, fonts: initializeFonts(),
                             input: input, resources: resourceChain) {
             quickDraw.currentPort = ports.currentPort
+            handledImportCount += 1
+            return true
+        }
+        if symbol.symbol == "OpenPicture" || symbol.symbol == "ClosePicture" {
+            // OpenPicture(picFrame) gives a picture and hides the pen until ClosePicture. What is drawn
+            // meanwhile isn't recorded: the picture is an empty one with that frame.
+            let port = ports.current
+            let thePort = globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength }
+            if symbol.symbol == "ClosePicture" {
+                if openPictures.remove(port) != nil {
+                    _ = ports.dispatch("ShowPen", frame: &frame, heap: &heap, thePort: thePort)
+                }
+                handledImportCount += 1
+                return true
+            }
+            heap.memory.clearFault()
+            frame.returnGPR = 0
+            if let bounds = try? heap.memory.read(frame.gpr.0, count: 8) {
+                // Version 2's header, then the end of the picture.
+                let header: [UInt8] = [0x00, 0x11, 0x02, 0xFF, 0x0C, 0x00, 0xFF, 0xFE, 0, 0, 0, 0x48, 0, 0, 0, 0x48, 0, 0]
+                let data = header + bounds + [0, 0, 0, 0, 0x00, 0xFF]
+                let handle = heap.loadedHandle(bytes: [0, UInt8(10 + data.count)] + bounds + data)
+                if handle != 0, ports.dispatch("HidePen", frame: &frame, heap: &heap, thePort: thePort) {
+                    openPictures.insert(port)
+                }
+                frame.returnGPR = handle
+            } else {
+                heap.keepMemoryFault()
+            }
             handledImportCount += 1
             return true
         }
@@ -499,6 +575,78 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
+        if GuestUtilityCalls.symbols.contains(symbol.symbol) {
+            guard GuestUtilityCalls.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        if symbol.symbol == "PostEvent" || symbol.symbol == "PPostEvent" {
+            // PostEvent(eventNum, eventMsg) and PPostEvent(eventCode, eventMsg, qEl *), which also gives
+            // the queue's element for the event. A program fills in more of that element, where the event
+            // happened and with which keys, so the event is posted from it at the next call.
+            let what = UInt16(truncatingIfNeeded: frame.gpr.0)
+            let event = ClassicEvent(what: what, message: frame.gpr.1, when: ticks(), location: input.mouse,
+                                     modifiers: eventModifiers)
+            frame.returnGPR = 0
+            guard symbol.symbol == "PPostEvent" else {
+                events.post(event)
+                handledImportCount += 1
+                return true
+            }
+            heap.memory.clearFault()
+            do throws(MacError) {
+                let element = heap.newPointer(size: GuestPostedEvent.byteCount, clear: true)
+                guard element != 0 else { throw .memoryFull }
+                try heap.memory.write(GuestPostedEvent.bytes(event), at: element)
+                try heap.memory.write(GuestPortCodec.bytes(element), at: frame.gpr.2)
+                postedElements.append(element)
+            } catch {
+                frame.returnGPR = UInt32(bitPattern: Int32(error.code))
+                heap.keepMemoryFault()
+            }
+            handledImportCount += 1
+            return true
+        }
+        if symbol.symbol == "Delay" {
+            // Delay(numTicks, finalTicks *): waits, and says what the time is after.
+            let (count, final) = (frame.gpr.0, frame.gpr.1)
+            idle(count)
+            heap.memory.clearFault()
+            do throws(MacError) {
+                try heap.memory.write(GuestPortCodec.bytes(ticks()), at: final)
+            } catch {
+                heap.keepMemoryFault()
+            }
+            handledImportCount += 1
+            return true
+        }
+        if GuestPalettes.symbols.contains(symbol.symbol) {
+            guard palettes.dispatch(symbol.symbol, frame: &frame, heap: &heap, windows: windows,
+                                    resources: resourceChain) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        if symbol.symbol == "DeviceLoop" {
+            // DeviceLoop(drawingRgn, drawingProc, userData, flags) calls the procedure for each screen the
+            // region touches, with its depth, its flags and its device. There is one screen, and its
+            // every pixel is the region's to draw in: the port's clipping isn't narrowed to the region.
+            let (procedure, userData) = (frame.gpr.1, frame.gpr.2)
+            heap.memory.clearFault()
+            do throws(MacError) {
+                let device = try devices.main(&heap)
+                let flags = UInt32(GuestPortCodec.word(try heap.memory.read(try heap.memory.load32(device) &+ 20, count: 2), 0))
+                if procedure != 0 {
+                    pendingAppleEventCallback = GuestPPCInvocation(
+                        vector: procedure,
+                        arguments: [UInt32(GuestQuickDrawGlobals.screenDepth), flags, device, userData], resultSize: 0)
+                    callbacks.append(.universalProc)
+                }
+            } catch {
+                heap.keepMemoryFault()
+            }
+            handledImportCount += 1
+            return true
+        }
         if GuestDevices.symbols.contains(symbol.symbol) {
             guard devices.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
             handledImportCount += 1
@@ -512,7 +660,10 @@ struct ToolboxRuntime {
         if GuestProbeCalls.symbols.contains(symbol.symbol) {
             guard let screen,
                   probeCalls.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports, screen: screen,
-                                      globals: globalsAddress) else { return false }
+                                      globals: globalsAddress,
+                                      highlight: hiliteMode & 0x80 == 0 ? highlightColor : nil) else { return false }
+            // QuickDraw sets the highlight bit again once a call has used it.
+            if symbol.symbol.hasPrefix("Invert") { hiliteMode |= 0x80 }
             quickDraw.currentPort = ports.currentPort
             handledImportCount += 1
             return true
@@ -522,6 +673,8 @@ struct ToolboxRuntime {
                   GuestDrawing.dispatch(symbol.symbol, frame: &frame, heap: &heap, ports: &ports,
                                         screen: screen, fonts: initializeFonts(),
                                         highlight: hiliteMode & 0x80 == 0 ? highlightColor : nil) else { return false }
+            // QuickDraw sets the highlight bit again once a call has used it.
+            if symbol.symbol.hasPrefix("Invert") { hiliteMode |= 0x80 }
             handledImportCount += 1
             return true
         }
@@ -532,6 +685,17 @@ struct ToolboxRuntime {
             return false
         }
         var portCall = symbol.symbol
+        if ["SaveFore", "SaveBack", "RestoreFore", "RestoreBack"].contains(portCall), ports.current != 0 {
+            // The Palette Manager's SaveFore(colorSpec) and the others keep a port's color in a ColorSpec and
+            // put it back: its RGB, after a value of two bytes that is left alone.
+            switch portCall {
+            case "SaveFore": portCall = "GetForeColor"
+            case "SaveBack": portCall = "GetBackColor"
+            case "RestoreFore": portCall = "RGBForeColor"
+            default: portCall = "RGBBackColor"
+            }
+            frame.gpr.0 &+= 2
+        }
         if portCall == "GetMouse", ports.current != 0 {
             // The mouse in the current port's coordinates.
             let address = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
@@ -787,6 +951,45 @@ struct ToolboxRuntime {
                     frame.returnGPR = systemCursor(Int16(truncatingIfNeeded: a[0]))
                     if frame.returnGPR != 0 { lastResourceError = 0 }
                 }
+            }
+        case "GetGray":
+            // GetGray(device, backGround, foreGround): the color midway between the two goes in foreGround.
+            // The screen's pixels hold any color, so there is one whenever the two differ.
+            guard let readGuest, let writeGuest else { return false }
+            let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
+            guard let back = readGuest(a[1], 6), back.count == 6, let fore = readGuest(a[2], 6), fore.count == 6 else {
+                guestMemoryFault = ToolboxMemoryFault(address: a[1], write: false)
+                return false
+            }
+            let middle = (0 ..< 3).flatMap { index in
+                GuestPortCodec.bytes(UInt16((UInt32(GuestPortCodec.word(back, index * 2))
+                                             + UInt32(GuestPortCodec.word(fore, index * 2))) / 2))
+            }
+            guard writeGuest(a[2], middle) else {
+                guestMemoryFault = ToolboxMemoryFault(address: a[2], write: true)
+                return false
+            }
+            frame.returnGPR = middle != back && middle != fore ? 1 : 0
+        case "GetPixPat":
+            // GetPixPat(patID): a PixPat record for a 'ppat' resource, NIL if there is none. The record has
+            // the pattern's type and its eight rows of bits; its pixel map and data are not made, and the
+            // colors are kept here for the calls that draw with it.
+            let id = Int16(truncatingIfNeeded: frame.gpr.0)
+            frame.returnGPR = 0
+            do throws(MacError) {
+                let found = try resourceChain.get(type: "ppat", id: id)
+                let pattern = try Pattern(ppat: found.bytes ?? [])
+                let handle = heap.newHandle(size: 28, clear: true)
+                guard handle != 0 else { throw .memoryFull }
+                let record = GuestPortCodec.bytes(UInt16(pattern.tile == nil ? 0 : 1)) + [UInt8](repeating: 0, count: 12)
+                    + [0xFF, 0xFF, 0, 0, 0, 0] + pattern.rows
+                try heap.memory.write(record, at: try heap.memory.load32(handle))
+                probeCalls.pixelPatterns[handle] = pattern
+                frame.returnGPR = handle
+                lastResourceError = 0
+            } catch {
+                lastResourceError = error.code
+                heap.keepMemoryFault()
             }
         case "GetIndPattern":
             // GetIndPattern(pattern *, patListID, index): the index-th (from 1) pattern of a 'PAT#' resource.
@@ -1721,6 +1924,15 @@ struct ToolboxRuntime {
     }
 
     /// Keep one loaded guest handle per resource until release or detach.
+    /// The handle of a 'CDEF', which a program that has the resource has too; 0 without one. ResError is
+    /// left as it was.
+    mutating func definitionHandle(_ id: Int16) -> UInt32 {
+        let error = lastResourceError
+        defer { lastResourceError = error }
+        guard let found = try? resourceChain.get(type: "CDEF", id: id) else { return 0 }
+        return loadResource(found)
+    }
+
     private mutating func loadResource(_ found: ResourceChain.Found) -> UInt32 {
         let key = GuestResourceKey(reference: found.reference, type: found.resource.type, id: found.resource.id)
         if let handle = resourceHandles[key] {
@@ -1787,7 +1999,14 @@ struct ToolboxRuntime {
     /// https://dev.os9.ca/techpubs/mac/Text/Text-277.html
     mutating func initializeFonts() -> FontRegistry {
         if let fonts { return fonts }
-        let registry = FontRegistry()
+        let registry: FontRegistry
+        if let hostFonts {
+            registry = FontRegistry(lookUp: hostFonts.lookUp, style: { hostFonts.face(family: $0, style: $1) })
+            // The system font stays the built-in one, whatever the host has under its name.
+            registry.register(SystemFont.shared, number: FontRegistry.systemFont)
+        } else {
+            registry = FontRegistry()
+        }
         _ = registry.face(family: FontRegistry.systemFont)
         GuestResourceFonts.register(from: resourceChain, into: registry)
         fonts = registry
@@ -1800,6 +2019,10 @@ struct ToolboxRuntime {
 enum CallbackCompletion {
     case universalProc
     case controlAction(ControlTracking)
+    /// A control definition's call, with those to run after it and what the call that asked returns.
+    case controlDefinitions(rest: [GuestPPCInvocation], result: UInt32)
+    case findControl(ControlSearch)
+    case trackDefinition(DefinitionTracking)
     case appleEvent(records: UInt32, replyDestination: UInt32?)
 
     var isAppleEvent: Bool {
@@ -1817,9 +2040,24 @@ extension ToolboxRuntime {
     /// Finishes the routine that has just returned. The result is what the call that ran it returns, where
     /// that isn't the routine's own result.
     @discardableResult
-    mutating func completeAppleEventCallback(read: (UInt32, Int) -> [UInt8]?,
+    mutating func completeAppleEventCallback(result answer: UInt32 = 0, read: (UInt32, Int) -> [UInt8]?,
                                             write: (UInt32, [UInt8]) -> Bool) -> UInt32? {
         let completion = callbacks.popLast()
+        switch completion {
+        case .controlDefinitions(let rest, let result):
+            withGuestMemory(read: read, write: write) { $0.run(rest, result: result) }
+            return result
+        case .findControl(let search):
+            var result: UInt32?
+            withGuestMemory(read: read, write: write) { result = $0.continueSearch(search, answer: answer) }
+            return result
+        case .trackDefinition(let tracking):
+            var result: UInt32?
+            withGuestMemory(read: read, write: write) { result = $0.continueTracking(tracking, answer: answer) }
+            return result
+        default:
+            break
+        }
         if case .controlAction(let tracking) = completion {
             var result: UInt32?
             withGuestMemory(read: read, write: write) { result = $0.continueTracking(tracking) }

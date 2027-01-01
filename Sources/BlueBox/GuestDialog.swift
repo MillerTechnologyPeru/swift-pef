@@ -114,7 +114,7 @@ extension ToolboxRuntime {
         showScreen()
     }
 
-    private mutating func modalLoop(_ alert: GuestAlert) -> Int? {
+    mutating func modalLoop(_ alert: GuestAlert) -> Int? {
         var pressed: Int?
         while true {
             if input.isKeyDown(36) || input.isKeyDown(76) { return 1 }

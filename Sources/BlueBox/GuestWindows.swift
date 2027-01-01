@@ -6,7 +6,8 @@ import Graphite
 /// ReferenceTests/Retro68, WindowRecordCapture.c). Fields the program may write itself (the port's pen
 /// and text, windowKind, refCon, clipRgn) are left as they are. There is no window definition procedure
 /// in the guest, but programs call a window's through windowDefProc (to have its regions recalculated), so
-/// the field holds a stand-in that CallUniversalProc answers itself. dataHandle is nil.
+/// the field holds a stand-in that CallUniversalProc answers itself. dataHandle holds the two states of a
+/// window that zooms, and is nil for another.
 final class GuestWindows {
     private final class Entry {
         let window: Window
@@ -91,7 +92,7 @@ final class GuestWindows {
         "SelectWindow", "SendBehind", "BringToFront", "HiliteWindow", "MoveWindow", "SizeWindow", "SetWTitle", "GetWTitle",
         "SetWRefCon", "GetWRefCon", "GetWVariant", "BeginUpdate", "EndUpdate", "InvalRect", "ValidRect",
         "InvalRgn", "ValidRgn", "NewCWindow", "FindWindow", "DragWindow", "GrowWindow", "TrackGoAway", "LMGetWindowList",
-        "GetNewWindow", "GetNewCWindow",
+        "GetNewWindow", "GetNewCWindow", "ZoomWindow", "TrackBox",
     ]
 
     /// The frontmost shown window's content box on the screen and its title, for a host that shows the
@@ -259,6 +260,25 @@ final class GuestWindows {
                     let (width, height) = Self.grownSize(of: content, from: start, to: end, limit: limit)
                     frame.returnGPR = (width, height) == (content.width, content.height) ? 0
                         : UInt32(truncatingIfNeeded: height) << 16 | UInt32(truncatingIfNeeded: width) & 0xFFFF
+                case "TrackBox":
+                    // TrackBox(theWindow, thePt, partCode): whether the button came up on the zoom box.
+                    guard !input.buttonDown else { return false }
+                    let point = input.mouse == .zero ? Self.point(a[1]) : input.mouse
+                    frame.returnGPR = window.isTracking(.zoomBox, at: point) ? 1 : 0
+                case "ZoomWindow":
+                    // ZoomWindow(theWindow, partCode, front): to the standard state for inZoomOut (8), back
+                    // to the user state for inZoomIn (7). The states are the record's, which the program
+                    // may have written; leaving for the standard state keeps where the window was.
+                    guard record.dataHandle != 0 else { break }
+                    let states = try heap.memory.load32(record.dataHandle)
+                    if a[1] & 0xFFFF == 8 {
+                        let user = window.uncollapsedContentBounds
+                        try heap.memory.write(GuestPortCodec.bytes(user), at: states)
+                        try? window.setBounds(try Self.rect(at: states &+ 8, heap), region: .content)
+                    } else {
+                        try? window.setBounds(try Self.rect(at: states, heap), region: .content)
+                    }
+                    if a[2] & 0xFF != 0 { try select(a[0], window, &heap) }
                 case "TrackGoAway":
                     guard !input.buttonDown else { return false }
                     let point = input.mouse == .zero ? Self.point(a[1]) : input.mouse
@@ -476,6 +496,12 @@ final class GuestWindows {
         record.definitionProc = try definitionHandle(&heap)
         record.hasGoAway = definition.recordsGoAway(goAway)
         record.zooms = definition.zooms
+        if definition.zooms {
+            // WStateData: the user state, where the window is, and the standard state it zooms out to.
+            record.dataHandle = heap.loadedHandle(bytes: GuestPortCodec.bytes(window.uncollapsedContentBounds)
+                                                  + GuestPortCodec.bytes(window.standardState))
+            guard record.dataHandle != 0 else { throw .memoryFull }
+        }
         record.referenceConstant = template.referenceConstant
         let address = storage != 0 ? storage : heap.newPointer(size: Int32(GuestWindowRecord.byteCount), clear: true)
         guard address != 0 else { throw .memoryFull }
@@ -519,7 +545,7 @@ final class GuestWindows {
         if wasFront { try activate(front, replacing: nil, &heap) }
         ports.forget(address)
         for handle in [record.port.visibleRegion, record.port.clipRegion, record.structureRegion,
-                       record.contentRegion, record.updateRegion, record.titleHandle] {
+                       record.contentRegion, record.updateRegion, record.titleHandle, record.dataHandle] {
             heap.disposeHandle(handle)
         }
         if freeing, entry.ownsRecord { heap.disposePointer(address) }

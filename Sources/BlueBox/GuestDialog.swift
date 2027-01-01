@@ -115,17 +115,32 @@ extension ToolboxRuntime {
     }
 
     mutating func modalLoop(_ alert: GuestAlert) -> Int? {
+        // The keys and clicks that answer the alert are the alert's: the program doesn't get them after.
+        let inputMask: UInt16 = 0x003E
         var pressed: Int?
         while true {
-            if input.isKeyDown(36) || input.isKeyDown(76) { return 1 }
+            if input.isKeyDown(36) || input.isKeyDown(76) {
+                events.flush(mask: inputMask)
+                return 1
+            }
             if input.buttonDown {
                 pressed = alert.button(at: input.mouse)
             } else if let item = pressed {
-                if alert.button(at: input.mouse) == item { return item }
+                if alert.button(at: input.mouse) == item {
+                    events.flush(mask: inputMask)
+                    return item
+                }
                 pressed = nil
             }
-            guard let events = waitForInput() else { return nil }
-            for event in events { receive(event) }
+            guard let received = waitForInput() else { return nil }
+            for event in received {
+                receive(event)
+                // Return or Enter struck and let go between two looks at the keyboard still answers.
+                if case .key(let code, down: true, _) = event, code == 36 || code == 76 {
+                    events.flush(mask: inputMask)
+                    return 1
+                }
+            }
         }
     }
 }

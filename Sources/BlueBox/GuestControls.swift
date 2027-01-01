@@ -4,16 +4,20 @@ import Graphite
 /// The guest's controls: each is a record in guest memory, laid out as Mac OS 9.2.2's (Graphite's
 /// ReferenceTests/Retro68, ControlRecordCapture.c), in its window's control list, newest first. The record is
 /// what is kept, since a program may write it itself; Graphite's `Control` decides how calls change it.
-/// Only scroll bars are served. They are drawn when a call changes one or asks for it, as Graphite's
-/// `PlatinumScrollBar` draws them.
+/// Scroll bars are drawn as Graphite's `PlatinumScrollBar` draws them and the other standard kinds as its
+/// `Control` does, when a call changes one or asks for it. A control of a definition the program brings
+/// itself ('CDEF') is kept and answered for here; its definition draws it (`GuestControlDefinitions`).
 struct GuestControls {
     static let symbols: Set<String> = [
         "NewControl", "GetNewControl", "DisposeControl", "KillControls", "ShowControl", "HideControl",
         "HiliteControl", "GetControlValue", "SetControlValue", "GetControlMinimum", "SetControlMinimum",
         "GetControlMaximum", "SetControlMaximum", "GetControlReference", "SetControlReference",
         "GetControlTitle", "SetControlTitle", "MoveControl", "SizeControl", "GetControlVariant", "Draw1Control",
-        "TestControl",
+        "TestControl", "DrawControls", "UpdateControls",
     ]
+
+    /// The size of a control's data handle. Mac OS 9.2.2's sizes weren't measured.
+    static let dataByteCount: Int32 = 64
 
     /// Where a window's record holds its control list.
     private static let listOffset: UInt32 = 140
@@ -23,6 +27,18 @@ struct GuestControls {
 
     /// Each control's variation code.
     private var variants: [UInt32: Int16] = [:]
+    /// Each control's standard kind, by its data handle, which its record carries. A control of the
+    /// program's own definition has none.
+    private var kinds: [UInt32: ControlKind] = [:]
+    /// Each control's data handle.
+    private var dataHandles: [UInt32: UInt32] = [:]
+    /// The 'CDEF' of each control whose definition is the program's own.
+    private var customDefinitions: [UInt32: Int16] = [:]
+
+    /// The standard kind a definition ID names: Graphite's, and the pop-up menu's other variants.
+    static func kind(definitionID: Int16) -> ControlKind? {
+        (1008 ... 1023).contains(definitionID) ? .popUpMenu : ControlKind(definitionID: definitionID)
+    }
     /// The stand-in control definition: there is none in the guest to call.
     private var definition: UInt32 = 0
 
@@ -37,7 +53,7 @@ struct GuestControls {
             case "NewControl":
                 // NewControl(window, boundsRect, title, visible, value, min, max, procID, refCon): the ninth
                 // argument is on the stack.
-                guard windows.contains(a[0]), ControlKind(definitionID: short(7)) == .scrollBar else { return false }
+                guard windows.contains(a[0]) else { return false }
                 let bytes = try heap.memory.read(a[1], count: 8)
                 func word(_ offset: Int) -> Int16 { Int16(bitPattern: GuestPortCodec.word(bytes, offset)) }
                 var record = GuestControlRecord()
@@ -47,38 +63,52 @@ struct GuestControls {
                 record.isVisible = a[3] & 0xFF != 0
                 (record.value, record.minimum, record.maximum) = (short(4), short(5), short(6))
                 record.referenceConstant = try heap.memory.load32(frame.callerSP &+ 56)
-                frame.returnGPR = try add(record, variant: short(7) & 0x0F, &heap)
-                drawControl(record, in: windows)
+                let handle = try add(record, definitionID: short(7), &heap)
+                frame.returnGPR = handle
+                drawControl(try self.record(handle, heap), in: windows)
             case "GetNewControl":
                 // GetNewControl(controlID, owner): nil for a template that isn't there.
                 frame.returnGPR = 0
                 guard windows.contains(a[1]) else { return false }
                 guard let bytes = try? resources.get(type: "CNTL", id: short(0)).bytes, bytes.count >= 22 else { return true }
-                let procID = Int16(bitPattern: GuestPortCodec.word(bytes, 16))
-                guard ControlKind(definitionID: procID) == .scrollBar,
-                      let template = try? Control.make(bytes: bytes) else { return false }
+                // A 'CNTL': bounds, value, visible and a filler byte, maximum, minimum, definition ID,
+                // reference constant and title.
+                func word(_ offset: Int) -> Int16 { Int16(bitPattern: GuestPortCodec.word(bytes, offset)) }
                 var record = GuestControlRecord()
                 record.owner = a[1]
-                record.bounds = template.bounds
-                record.title = template.title
-                record.isVisible = template.isVisible
-                record.referenceConstant = UInt32(bitPattern: template.reference)
-                Self.store(template, in: &record)
-                frame.returnGPR = try add(record, variant: procID & 0x0F, &heap)
-                drawControl(record, in: windows)
+                record.bounds = Rect(top: word(0), left: word(2), bottom: word(4), right: word(6))
+                (record.value, record.maximum, record.minimum) = (word(8), word(12), word(14))
+                record.isVisible = bytes[10] != 0
+                record.referenceConstant = GuestPortCodec.long(bytes, 18)
+                let length = bytes.count > 22 ? min(Int(bytes[22]), bytes.count - 23) : 0
+                record.title = PascalString(bytes: length > 0 ? Array(bytes[23 ..< 23 + length]) : [])
+                let handle = try add(record, definitionID: word(16), &heap)
+                frame.returnGPR = handle
+                drawControl(try self.record(handle, heap), in: windows)
             case "KillControls":
                 guard windows.contains(a[0]) else { return false }
                 try killControls(of: a[0], &heap)
+            case "DrawControls", "UpdateControls":
+                // DrawControls(window) and UpdateControls(window, updateRgn): the window's controls, the
+                // oldest first. All of them are drawn, not only those the region touches.
+                guard windows.contains(a[0]) else { return false }
+                var handles: [UInt32] = []
+                var next = try heap.memory.load32(a[0] &+ Self.listOffset)
+                while variants[next] != nil, handles.count < variants.count {
+                    handles.append(next)
+                    next = try self.record(next, heap).nextControl
+                }
+                for handle in handles.reversed() { drawControl(try self.record(handle, heap), in: windows) }
             default:
                 guard let variant = variants[a[0]] else { return false }
                 var record = try self.record(a[0], heap)
                 let before = record
-                let control = Self.model(record)
+                let control = model(record)
                 switch symbol {
                 case "TestControl":
                     // TestControl(control, point), the point passed by value, v high.
                     let point = Point(v: Int16(truncatingIfNeeded: a[1] >> 16), h: short(1))
-                    frame.returnGPR = UInt32(Self.part(at: point, of: record).rawValue)
+                    frame.returnGPR = UInt32(part(at: point, of: record).rawValue)
                     return true
                 case "Draw1Control":
                     drawControl(record, in: windows)
@@ -147,7 +177,7 @@ struct GuestControls {
         }
     }
 
-    private mutating func add(_ template: GuestControlRecord, variant: Int16,
+    private mutating func add(_ template: GuestControlRecord, definitionID: Int16,
                               _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
         if definition == 0 {
             definition = heap.newHandle(size: 4, clear: true)
@@ -155,13 +185,18 @@ struct GuestControls {
         }
         var record = template
         record.definitionProc = definition
-        record.dataHandle = heap.newHandle(size: 0, clear: false)
+        // The definition's own data. A program that knows the standard definition's may write there (one
+        // puts a procedure 28 bytes into a scroll bar's), so it has room, though nothing here reads it.
+        record.dataHandle = heap.newHandle(size: Self.dataByteCount, clear: true)
         let handle = heap.newHandle(size: Int32(record.bytes.count), clear: false)
         guard record.dataHandle != 0, handle != 0 else { throw .memoryFull }
         record.nextControl = try heap.memory.load32(record.owner &+ Self.listOffset)
         try heap.memory.write(record.bytes, at: try heap.memory.load32(handle))
         try heap.memory.write(GuestPortCodec.bytes(handle), at: record.owner &+ Self.listOffset)
-        variants[handle] = variant
+        variants[handle] = definitionID & 0x0F
+        kinds[record.dataHandle] = Self.kind(definitionID: definitionID)
+        dataHandles[handle] = record.dataHandle
+        if kinds[record.dataHandle] == nil { customDefinitions[handle] = definitionID >> 4 }
         return handle
     }
 
@@ -181,6 +216,9 @@ struct GuestControls {
         heap.disposeHandle(record.dataHandle)
         heap.disposeHandle(handle)
         variants[handle] = nil
+        dataHandles[handle] = nil
+        customDefinitions[handle] = nil
+        kinds[record.dataHandle] = nil
     }
 
     private func record(_ handle: UInt32, _ heap: GuestHeap) throws(MacError) -> GuestControlRecord {
@@ -203,7 +241,17 @@ struct GuestControls {
 
     /// The part of a scroll bar a point of its window is on, where `PlatinumScrollBar` draws it: both arrows
     /// together at the bar's end. A bar that is hidden, dimmed or has nothing to scroll has no parts.
-    static func part(at point: Point, of record: GuestControlRecord) -> ControlPart {
+    ///
+    /// Another standard control answers as Graphite's does; one of the program's own definition has no
+    /// parts here: its definition is asked (`GuestControlDefinitions`).
+    func part(at point: Point, of record: GuestControlRecord) -> ControlPart {
+        guard let kind = kinds[record.dataHandle] else { return .none }
+        guard kind != .scrollBar else { return Self.scrollBarPart(at: point, of: record) }
+        guard record.isVisible, record.hilite < 254 else { return .none }
+        return model(record).hitTest(point)
+    }
+
+    static func scrollBarPart(at point: Point, of record: GuestControlRecord) -> ControlPart {
         let bounds = record.bounds
         guard record.isVisible, record.hilite < 254, record.maximum > record.minimum,
               bounds.contains(point) else { return .none }
@@ -228,7 +276,37 @@ struct GuestControls {
 
     func part(at point: Point, of control: UInt32, _ heap: GuestHeap) -> ControlPart {
         guard let record = record(of: control, heap) else { return .none }
-        return Self.part(at: point, of: record)
+        return part(at: point, of: record)
+    }
+
+    /// The ID of the 'CDEF' of a control whose definition is the program's own, nil for a standard control.
+    func customDefinition(of control: UInt32) -> Int16? { customDefinitions[control] }
+
+    func variant(of control: UInt32) -> Int16? { variants[control] }
+
+    /// A window's controls, the newest first, as its list has them.
+    func handles(of window: UInt32, _ heap: GuestHeap) -> [UInt32] {
+        var handles: [UInt32] = []
+        var next = (try? heap.memory.load32(window &+ Self.listOffset)) ?? 0
+        while variants[next] != nil, handles.count < variants.count, let record = try? record(next, heap) {
+            handles.append(next)
+            next = record.nextControl
+        }
+        return handles
+    }
+
+    /// Names the handle of a control's definition in its record.
+    mutating func setDefinition(_ definition: UInt32, of control: UInt32, _ heap: inout GuestHeap) {
+        guard var record = record(of: control, heap) else { return }
+        record.definitionProc = definition
+        try? write(record, to: control, &heap)
+    }
+
+    /// contrlHilite, without drawing.
+    mutating func setHilite(_ hilite: UInt8, of control: UInt32, _ heap: inout GuestHeap) {
+        guard var record = record(of: control, heap) else { return }
+        record.hilite = hilite
+        try? write(record, to: control, &heap)
     }
 
     /// Whether a pointer is what the stand-in control definition's handle holds, which a program that calls a
@@ -296,6 +374,18 @@ struct GuestControls {
     /// Draws a control, with the part that is held down darkened. Mac OS 9.2.2's pressed parts weren't
     /// captured, so this is a stand-in look: the part's pixels at 60 percent.
     func drawControl(_ record: GuestControlRecord, in windows: GuestWindows) {
+        guard let kind = kinds[record.dataHandle] else { return }
+        guard kind == .scrollBar else {
+            guard record.isVisible, let (port, origin) = windows.contentPort(of: record.owner) else { return }
+            // Graphite draws in the owner's coordinates; the port here is the screen's.
+            let control = model(record, at: origin)
+            if let pressed, pressed.part != .none, variants.keys.contains(pressed.control),
+               dataHandles[pressed.control] == record.dataHandle {
+                control.hilite(pressed.part)
+            }
+            control.draw(in: port)
+            return
+        }
         Self.draw(record, in: windows)
         guard let pressed, pressed.part != .none, variants.keys.contains(pressed.control),
               let (port, origin) = windows.contentPort(of: record.owner), let pixels = port.pixels,
@@ -344,17 +434,24 @@ struct GuestControls {
             .draw(bounds: record.bounds.offsetBy(dh: origin.h, dv: origin.v), in: port)
     }
 
-    /// Fills where a control was with white.
+    /// Fills where a control was with white, and has its window draw there again: what the control
+    /// covered is the program's to bring back.
     private static func erase(_ record: GuestControlRecord, in windows: GuestWindows) {
         guard let (port, origin) = windows.contentPort(of: record.owner) else { return }
         port.paint(record.bounds.offsetBy(dh: origin.h, dv: origin.v), color: .white)
+        windows.invalidate(record.bounds, in: record.owner)
     }
 
-    private static func model(_ record: GuestControlRecord) -> Control {
-        let control = Control(kind: .scrollBar, bounds: record.bounds, title: record.title)
+    /// Graphite's control for a record, its rectangle moved by an origin. One of the program's own
+    /// definition is a user pane: it keeps a value between its limits and draws nothing.
+    private func model(_ record: GuestControlRecord, at origin: Point = .zero) -> Control {
+        let control = Control(kind: kinds[record.dataHandle] ?? .userPane,
+                              bounds: record.bounds.offsetBy(dh: origin.h, dv: origin.v), title: record.title)
         control.maximum = Int32(record.maximum)
         control.minimum = Int32(record.minimum)
         control.value = Int32(record.value)
+        // HiliteControl's 255 and 254 dim a control: it can't be used.
+        if record.hilite >= 254 { control.disable() }
         return control
     }
 

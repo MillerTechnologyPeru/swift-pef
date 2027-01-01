@@ -8,7 +8,8 @@ enum GuestGestalt {
         table.replace("sysa", with: .value(Gestalt.Architecture.powerPC.rawValue))
         table.replace("ram ", with: .value(Int32(GuestHeap.byteCount)))
         table.replace("lram", with: .value(Int32(GuestHeap.byteCount)))
-        table.replace("qd  ", with: .value(0)) // Original monochrome QuickDraw, not Color QuickDraw.
+        // gestalt32BitQD13, as Mac OS 9.2.2 answers: the screen is a color device and GWorlds are served.
+        table.replace("qd  ", with: .value(0x0230))
         // The Script Manager's version, as GetScriptManagerVariable(smVersion) answers.
         table.replace("scri", with: .value(Int32(truncatingIfNeeded: ScriptManager.managerVariable(.version))))
         // gestaltDragMgrPresent. A program that needs Mac OS 8.6 or later takes the Drag Manager for granted:

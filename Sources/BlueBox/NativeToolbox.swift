@@ -130,6 +130,11 @@ struct NativeToolbox {
     private(set) var runtime: ToolboxRuntime
 
     /// Whether a call no handler serves answers zero and the run goes on.
+    var hostFonts: FontFinder? {
+        get { runtime.hostFonts }
+        set { runtime.hostFonts = newValue }
+    }
+
     var keepsGoing: Bool {
         get { runtime.keepsGoing }
         set { runtime.keepsGoing = newValue }
@@ -177,8 +182,8 @@ struct NativeToolbox {
     /// toolbox free to serve the routine's own calls, then calls `completeCallback`.
     mutating func takeCallback() -> GuestPPCInvocation? { runtime.takeAppleEventCallback() }
 
-    mutating func completeCallback(memory: NativeGuestMemory) -> UInt32? {
-        runtime.completeAppleEventCallback(read: { memory.read(at: $0, count: $1) },
+    mutating func completeCallback(result: UInt32 = 0, memory: NativeGuestMemory) -> UInt32? {
+        runtime.completeAppleEventCallback(result: result, read: { memory.read(at: $0, count: $1) },
                                            write: { memory.write(at: $0, bytes: $1) })
     }
 

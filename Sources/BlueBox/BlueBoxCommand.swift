@@ -28,11 +28,23 @@ struct BlueBoxCommand: ParsableCommand {
     @Option(help: "Write the screen to this file as a PPM image when the run ends.")
     var framebuffer: String?
 
+    @Option(help: """
+        Give the program input from this file, a step on each line: "type y=x^2", "key return", \
+        "click 520 440" (h v on the screen), "wait 20" and "snapshot shot.ppm" (not with native execution).
+        """)
+    var inputScript: String?
+
     @Flag(help: """
         Show the program's window on the desktop while it runs (native PPC32 Linux, with SDL2). \
         BLUEBOX_DESKTOP=1 shows the guest's whole screen instead, and =fullscreen fills the display with it.
         """)
     var window = false
+
+    @Flag(help: """
+        Draw text in this computer's fonts: Times, Geneva and the other families by their names or the \
+        nearest it has. The system font stays the built-in one. Without this every family is drawn with it.
+        """)
+    var hostFonts = false
 
     @Flag(help: "Mount the rest of the application's folder beside it, read-only, for a program with data files.")
     var mountFolder = false
@@ -106,6 +118,7 @@ struct BlueBoxCommand: ParsableCommand {
             let resources = try application.resourceFork.map { try ResourceFile(bytes: $0) }
             var toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file] + folder)
             toolbox.keepsGoing = keepGoing
+            if hostFonts { toolbox.hostFonts = FontFinder() }
             let fragmentName = file.name
             let showsWindow = window
             #if os(Linux)
@@ -179,7 +192,7 @@ struct BlueBoxCommand: ParsableCommand {
                     FileHandle.standardError.write(Data("bluebox: callback at \(hex(callback.vector)): \(error)\n".utf8))
                     return false
                 }
-                frame.returnGPR = toolbox.completeCallback(memory: memory) ?? callback.result(child.returnGPR)
+                frame.returnGPR = toolbox.completeCallback(result: child.returnGPR, memory: memory) ?? callback.result(child.returnGPR)
                 return true
             }
             let report = try application.dataFork.withUnsafeBytes { bytes in
@@ -190,6 +203,7 @@ struct BlueBoxCommand: ParsableCommand {
                     toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file] + folder,
                                             image: image, name: fragmentName)
                     toolbox.keepsGoing = keepGoing
+                    if hostFonts { toolbox.hostFonts = FontFinder() }
                     #if os(Linux)
                     if showsWindow { toolbox.onSound { SDLAudioOutput() } }
                     #endif
@@ -247,12 +261,14 @@ struct BlueBoxCommand: ParsableCommand {
             guard !window else {
                 throw BlueBoxError.invalidArguments("--window is only available with native PPC32 execution")
             }
+            let script = try inputScript.map { try GuestInputScript(String(contentsOfFile: $0, encoding: .utf8)) }
             let report = try application.dataFork.withUnsafeBytes { bytes in
                 try BlueBoxRunner.run(bytes: bytes, resourceFork: application.resourceFork,
                                      captureFramebuffer: framebufferPath != nil,
                                      files: folder, applicationFile: file,
                                      entry: entry, maxInstructions: limit, traceImports: traceImports,
-                                     keepGoing: keepGoing)
+                                     keepGoing: keepGoing, inputScript: script,
+                                     hostFonts: hostFonts ? FontFinder() : nil)
             }
             print("Loaded \(report.sectionCount) sections; entry=\(hex(report.codeAddress)), toc=\(hex(report.toc)), sp=\(hex(report.initialStackPointer))")
             print(report.diagnostic)

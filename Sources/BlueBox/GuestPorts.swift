@@ -29,7 +29,7 @@ struct GuestPorts {
         "MoveTo", "Move", "GetPen", "HidePen", "ShowPen", "PenSize", "PenMode", "PenPat", "PenNormal",
         "GetPenState", "SetPenState", "TextFont", "TextFace", "TextMode", "TextSize", "SpaceExtra",
         "ForeColor", "BackColor", "BackPat", "GetForeColor", "GetBackColor",
-        "RGBForeColor", "RGBBackColor",
+        "RGBForeColor", "RGBBackColor", "OpColor",
     ]
 
     /// The constants ForeColor and BackColor take.
@@ -228,6 +228,11 @@ struct GuestPorts {
             case "TextMode": port.text.mode = TransferMode(rawValue: int16(a[0]))
             case "TextSize": port.text.size = int16(a[0])
             case "SpaceExtra": port.text.spaceExtra = Fixed(rawValue: Int32(bitPattern: a[0]))
+            case "OpColor":
+                // OpColor(color): what the arithmetic modes blend with and pin to. The color is kept with
+                // the port here, not in the guest's grafVars, which nothing reads. An old port has none.
+                let color: RGBColor? = try Self.rgb(at: a[0], heap)
+                if let color, try GuestPortCodec.isColor(current, heap) { port.opColor = color }
             case "RGBForeColor", "RGBBackColor", "ForeColor", "BackColor":
                 let foreground = symbol == "RGBForeColor" || symbol == "ForeColor"
                 if try GuestPortCodec.isColor(current, heap) {

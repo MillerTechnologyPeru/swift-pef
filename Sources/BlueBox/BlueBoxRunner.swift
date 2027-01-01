@@ -79,7 +79,7 @@ enum BlueBoxRunner {
         files: [GuestFile] = [],
         applicationFile: GuestFile? = nil,
         entry: BlueBoxEntry = .main, maxInstructions: Int = 100_000,
-        traceImports: Bool = false
+        traceImports: Bool = false, keepGoing: Bool = false
     ) throws -> BlueBoxRunReport {
         #if arch(powerpc)
         throw BlueBoxError.nativeExecutionUnavailable
@@ -147,7 +147,8 @@ enum BlueBoxRunner {
                     return library.nameOffset
                 },
                 resolveSymbol: { (library, symbol, name) throws(PEFError) in
-                    if symbol.isWeak { return nil }
+                    if symbol.isWeak, !GuestImport.providesWeakSymbol(String(decoding: name, as: UTF8.self),
+                                                                           symbol.symbolClass) { return nil }
                     guard let symbolClass = symbol.symbolClass else { throw .malformedLoaderSection }
                     let index = UInt32(imports.count)
                     imports.append(GuestImport(library: libraryNames[library] ?? "?",
@@ -262,6 +263,7 @@ enum BlueBoxRunner {
         var toolbox = ToolboxRuntime(screenPixels: memory.hostPointer(for: GuestQuickDrawGlobals.screenAddress),
                                      resources: resources, files: files + (applicationFile.map { [$0] } ?? []),
                                      fragmentSymbols: fragmentSymbols, interfaceLibExports: interfaceLibExports)
+        toolbox.keepsGoing = keepGoing
         var executionEntry = entry
         var execution = regions.withUnsafeBufferPointer { regions in
             let budget = GuestInstructionBudget(maxInstructions)

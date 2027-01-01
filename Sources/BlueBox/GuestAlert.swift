@@ -9,6 +9,8 @@ struct GuestAlert {
         let isButton: Bool
         let enabled: Bool
         let text: String
+        /// False for an icon, a picture or an item the program draws: it keeps its number and isn't drawn.
+        var isDrawn = true
     }
     let id: Int16
     let bounds: Rect
@@ -46,7 +48,10 @@ struct GuestAlert {
                 let kind = type & 0x7F
                 guard kind == 4 || kind == 8, rect.left >= 0, rect.top >= 0,
                       Int(rect.right) <= bounds.width, Int(rect.bottom) <= bounds.height,
-                      rect.width > 0, rect.height > 0 else { throw MacError.mapRead }
+                      rect.width > 0, rect.height > 0 else {
+                    items.append(Item(bounds: rect, isButton: false, enabled: false, text: "", isDrawn: false))
+                    continue
+                }
                 var substituted: [UInt8] = []
                 var index = 0
                 while index < bytes.count {
@@ -82,7 +87,7 @@ struct GuestAlert {
         (port.foreColor, port.backColor) = (.black, .white)
         port.perform(.erase, rect: bounds)
         port.perform(.frame, rect: bounds)
-        for item in items {
+        for item in items where item.isDrawn {
             let rect = item.bounds.offsetBy(dh: bounds.left, dv: bounds.top)
             if item.isButton { port.perform(.frame, roundRect: rect, ovalWidth: 8, ovalHeight: 8) }
             port.clipRegion = Region(rect: rect)

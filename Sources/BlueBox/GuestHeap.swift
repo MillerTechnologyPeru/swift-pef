@@ -1,5 +1,10 @@
 import Graphite
 import GraphiteMemory
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
 /// Guest memory for Graphite during one Toolbox dispatch: the runner's checked read and write
 /// closures, installed by ToolboxRuntime for the call. The first access they refuse is kept as
@@ -31,7 +36,19 @@ final class DispatchGuestMemory: GuestMemory {
 /// sizes, state bits and MemError, over the guest range the runner commits. This adapter maps its
 /// results to Toolbox return values and keeps the first memory fault for the runner.
 struct GuestHeap {
-    static let address: UInt32 = 0x4000_0000
+    /// Where the heap is. `BLUEBOX_HEAP_ADDRESS` (hexadecimal) moves it, for a host that keeps its own
+    /// mappings there, as QEMU's user mode does.
+    static let address: UInt32 = address(from: getenv("BLUEBOX_HEAP_ADDRESS").map { String(cString: $0) })
+
+    /// The default, unless the text names a 64 KB boundary with room for the heap below the stack.
+    static func address(from text: String?) -> UInt32 {
+        let standard: UInt32 = 0x4000_0000
+        guard var text else { return standard }
+        if text.hasPrefix("0x") || text.hasPrefix("0X") { text.removeFirst(2) }
+        guard let value = UInt32(text, radix: 16), value & 0xFFFF == 0,
+              value >= 0x3100_0000, value <= 0x7000_0000 - byteCount else { return standard }
+        return value
+    }
     static let byteCount: UInt32 = 16 * 1024 * 1024
     /// SystemZone's header: below the application heap, and not a zone anything is allocated from.
     static let systemZoneAddress: UInt32 = address - 0x1000

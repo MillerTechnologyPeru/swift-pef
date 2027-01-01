@@ -206,6 +206,30 @@ Programs may read the low-memory `Time` global at `0x20C` directly (Retro68's `G
 brought up to date at each Toolbox call. On PPC32 Linux that needs `vm.mmap_min_addr=0`; without it
 bluebox warns, and such a read crashes.
 
+## Finding what a program still needs
+
+```bash
+# Every import of one or more programs, and the calls BlueBox does not serve. A folder stands for
+# every program in it; the list ends with those calls ranked by how many programs import them.
+bluebox --report-imports /path/to/ClassicApp /path/to/folder
+
+# Run past the calls BlueBox does not serve: each answers zero and is named once on standard error.
+bluebox --keep-going /path/to/ClassicApp
+```
+
+The report reads the names the dispatcher matches from `Sources/BlueBox/ServedImports.swift`. After adding a
+call, run the tests with `BLUEBOX_WRITE_SERVED_IMPORTS=1` to rewrite that file; the tests fail while it is stale.
+A weak import of a served call now gets an address, so a program that tests for the call finds it.
+
+A PowerPC build runs on another machine with QEMU's user mode, which is quicker to work with than a PowerPC
+computer (see `docs/CORPUS.md`):
+
+```bash
+qemu-ppc-static -cpu 7447a -L "$SYSROOT" .build/powerpc-unknown-linux-gnu/release/bluebox --report-imports app
+# To run a program there, move the heap: QEMU keeps its own mappings where the heap normally is.
+BLUEBOX_HEAP_ADDRESS=0x50000000 qemu-ppc-static -cpu 7447a -L "$SYSROOT" .../bluebox --keep-going app
+```
+
 ## Targets
 - **`PEFKit`**: Foundation-free Swift library (Embedded Swift validation pending) implementing the `Joy!peff` container parser, `pidata` pattern-initialized data decompressor, 16-bit loader relocation VM, `PEFComputeHashWord` symbol lookup, and Resource Fork readers (AppleDouble `._*`, MacBinary `.bin`, Linux `xattr`).
 - **`BlueBox`**: Classic Mac OS 9 HLE runner executable bridging the Mac OS Runtime for Architectures (MORA) ABI and `TVector`s to `PureSwift/Graphite`, with Musashi 68k UPP fallback (`kM68kISA`), ALSA big-endian audio, and dual presentation backends for **QEMU `mac99`** (software/SDL) and **Apple iBook G4** (Mesa `r200`/`r300` hardware OpenGL).

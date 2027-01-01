@@ -66,10 +66,18 @@ extension GuestImport {
 
     /// Whether a weak import gets an address: a call BlueBox serves does, so a program that tests for it
     /// finds it. The rest resolve to zero, as absent.
-    static func providesWeakSymbol(_ name: String, _ symbolClass: PEFSymbolClass?) -> Bool {
+    ///
+    /// Every call of InterfaceLib and MathLib is there on Mac OS 9.2.2, and some programs import them all
+    /// weakly and call them untested. One BlueBox does not serve gets an address too, so calling it stops
+    /// the run by name as a strong import does, where zero would be a read of nowhere.
+    static func providesWeakSymbol(_ name: String, _ symbolClass: PEFSymbolClass?, library: String) -> Bool {
         switch symbolClass {
-        case .tVector, .code, .glue: ServedImports.names.contains(name)
+        case .tVector, .code, .glue: ServedImports.names.contains(name) || completeLibraries.contains(library)
+        case .data, .toc: library == "InterfaceLib" && name == "qd"
         default: false
         }
     }
+
+    /// The libraries whose every call Mac OS 9.2.2 has.
+    private static let completeLibraries: Set<String> = ["InterfaceLib", GuestMathLib.library]
 }

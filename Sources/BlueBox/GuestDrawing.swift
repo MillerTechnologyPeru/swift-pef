@@ -7,7 +7,8 @@ enum GuestDrawing {
     private static let rectangleCalls: Set<String> = ["SetRect", "OffsetRect", "InsetRect"]
 
     /// Rectangle and point calls that answer rather than change a rectangle given.
-    private static let questions: Set<String> = ["EqualRect", "EmptyRect", "PtInRect", "SectRect", "SetPt", "EqualPt"]
+    private static let questions: Set<String> = ["EqualRect", "EmptyRect", "PtInRect", "SectRect", "UnionRect", "SetPt", "EqualPt",
+                                                 "AddPt", "SubPt", "PinRect"]
 
     private static let shapes: [String: (operation: ShapeOperation, isOval: Bool)] = [
         "FrameRect": (.frame, false), "PaintRect": (.paint, false), "EraseRect": (.erase, false),
@@ -22,13 +23,14 @@ enum GuestDrawing {
     static let symbols = rectangleCalls.union(questions).union(shapes.keys).union(regionShapes.keys)
         .union(["LineTo", "Line", "DrawChar", "DrawString", "DrawText"]).union(measurements)
 
-    private static let measurements: Set<String> = ["CharWidth", "StringWidth", "TextWidth", "GetFontInfo", "MeasureText", "TruncString"]
+    private static let measurements: Set<String> = ["CharWidth", "StringWidth", "TextWidth", "GetFontInfo", "MeasureText", "TruncString",
+                                                    "StyledLineBreak"]
 
     /// Returns false for a drawing call with no port it can draw with.
     static func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
                          ports: inout GuestPorts, screen: PixelBuffer, fonts: FontRegistry,
                          highlight: RGBColor? = nil) -> Bool {
-        let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(5)) }
+        let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(7)) }
         heap.memory.clearFault()
         do throws(MacError) {
             if rectangleCalls.contains(symbol) {
@@ -90,6 +92,7 @@ enum GuestDrawing {
         case "TextWidth": bytes = try run(a, heap)
         // MeasureText(count, textAddr, charLocs).
         case "MeasureText": bytes = try run([a[1], 0, a[0]], heap)
+        case "StyledLineBreak": return try lineBreak(&frame, a, &heap, &ports, screen: screen, fonts: fonts)
         default: bytes = []
         }
         var answer: [Int16] = []
@@ -112,6 +115,29 @@ enum GuestDrawing {
         case "MeasureText": try heap.memory.write(words(answer), at: a[2])
         default: frame.returnGPR = UInt32(UInt16(bitPattern: answer[0]))
         }
+        return true
+    }
+
+    /// StyledLineBreak(textPtr, textLen, textStart, textEnd, flags, textWidth, textOffset): where a line
+    /// breaks in a run of the text. The width, a Fixed, is the line's on the way in and what the run leaves
+    /// of it on the way out; the offset is nonzero for a line's first run, and the break's on the way out.
+    private static func lineBreak(_ frame: inout MORAInvocationFrame, _ a: [UInt32], _ heap: inout GuestHeap,
+                                  _ ports: inout GuestPorts, screen: PixelBuffer,
+                                  fonts: FontRegistry) throws(MacError) -> Bool {
+        let length = Int(Int32(bitPattern: a[1]))
+        let start = Int(Int32(bitPattern: a[2])), end = Int(Int32(bitPattern: a[3]))
+        guard length >= 0, start >= 0, start <= end, end <= length else { return false }
+        let text = length == 0 ? [] : try heap.memory.read(a[0], count: length)
+        let width = Fixed(rawValue: Int32(bitPattern: try heap.memory.load32(a[5])))
+        let isFirstRun = try heap.memory.load32(a[6]) != 0
+        var answer: (kind: LineBreakKind, offset: Int, remaining: Double?)?
+        guard try ports.draw(on: screen, heap: &heap, { port in
+            answer = port.lineBreak(text, from: start, to: end, width: width.doubleValue, isFirstRun: isFirstRun,
+                                    fonts: fonts)
+        }), let answer else { return false }
+        try heap.memory.write(GuestPortCodec.bytes(UInt32(bitPattern: Fixed(answer.remaining ?? 0).rawValue)), at: a[5])
+        try heap.memory.write(GuestPortCodec.bytes(UInt32(truncatingIfNeeded: answer.offset)), at: a[6])
+        frame.returnGPR = UInt32(UInt8(bitPattern: answer.kind.rawValue))
         return true
     }
 
@@ -142,6 +168,25 @@ enum GuestDrawing {
         }
     }
 
+    /// The same for a shape that is drawn, not made a region of, here: a round rectangle or an arc. The
+    /// pixels that inverting the shape changes are the shape's.
+    static func highlight(within bounds: Rect, as color: RGBColor, in port: Port, inverting invert: () -> Void) {
+        guard let pixels = port.pixels, port.pen.visibility >= 0 else { return }
+        let rectangles = Region(rect: bounds).intersection(port.drawableRegion).rectangles
+        func points() -> [Point] {
+            rectangles.flatMap { rect in
+                (rect.top ..< rect.bottom).flatMap { v in (rect.left ..< rect.right).map { Point(v: v, h: $0) } }
+            }
+        }
+        let before = points().map { pixels.color(at: $0) }
+        invert()
+        let back = port.backColor
+        for (point, existing) in zip(points(), before) {
+            guard let existing, pixels.color(at: point) != existing else { continue }
+            pixels.setColor(existing == back ? color : existing == color ? back : existing, at: point)
+        }
+    }
+
     private static func change(_ symbol: String, _ a: [UInt32], _ heap: inout GuestHeap) throws(MacError) {
         func int16(_ value: UInt32) -> Int16 { Int16(truncatingIfNeeded: value) }
         let result: Rect
@@ -166,6 +211,20 @@ enum GuestDrawing {
             let result = try rect(at: a[0], heap).intersection(rect(at: a[1], heap))
             try store(result, at: a[2], &heap)
             frame.returnGPR = result.isEmpty ? 0 : 1
+        case "PinRect":
+            // PinRect(theRect, thePt): the nearest point inside, as a long with v high.
+            let pinned = try rect(at: a[0], heap).pin(Point(v: Int16(truncatingIfNeeded: a[1] >> 16), h: Int16(truncatingIfNeeded: a[1])))
+            frame.returnGPR = UInt32(UInt16(bitPattern: pinned.v)) << 16 | UInt32(UInt16(bitPattern: pinned.h))
+        case "UnionRect":
+            // UnionRect(src1, src2, dstRect): the smallest rectangle that holds both.
+            try store(try rect(at: a[0], heap).union(rect(at: a[1], heap)), at: a[2], &heap)
+        case "AddPt", "SubPt":
+            // AddPt(srcPt, dstPt *) and SubPt: the first point, passed by value with v high, is added to
+            // or taken from the second. The sums wrap.
+            let bytes = try heap.memory.read(a[1], count: 4)
+            let (v, h) = (Int16(truncatingIfNeeded: a[0] >> 16), Int16(truncatingIfNeeded: a[0]))
+            let (oldV, oldH) = (Int16(bitPattern: GuestPortCodec.word(bytes, 0)), Int16(bitPattern: GuestPortCodec.word(bytes, 2)))
+            try heap.memory.write(symbol == "AddPt" ? words([oldV &+ v, oldH &+ h]) : words([oldV &- v, oldH &- h]), at: a[1])
         case "SetPt":
             try heap.memory.write(words([Int16(truncatingIfNeeded: a[2]), Int16(truncatingIfNeeded: a[1])]), at: a[0])
         default: frame.returnGPR = a[0] == a[1] ? 1 : 0

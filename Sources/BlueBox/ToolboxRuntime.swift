@@ -224,10 +224,32 @@ struct ToolboxRuntime {
         quickDraw = QuickDraw(screens: [GraphicsDevice(bounds: bounds, pixels: pixels, isScreen: true)])
     }
 
-    /// Dispatch only callable InterfaceLib imports. Unsupported symbols remain visible to the runner.
+    /// Whether a call no handler serves answers zero and the run goes on, for finding every such call in one run.
+    var keepsGoing = false
+    /// The calls answered that way, in the order they first came.
+    private(set) var unservedCalls: [String] = []
+
+    /// Dispatch only callable imports. Unsupported symbols remain visible to the runner, unless it keeps going.
     mutating func dispatch(_ symbol: GuestImport, frame: inout MORAInvocationFrame,
                            readGuest: ((UInt32, Int) -> [UInt8]?)? = nil,
                            writeGuest: ((UInt32, [UInt8]) -> Bool)? = nil) -> Bool {
+        if dispatchServed(symbol, frame: &frame, readGuest: readGuest, writeGuest: writeGuest) { return true }
+        // A served call that refused, a fault and the program's exit still end the run.
+        guard keepsGoing, !hasExited, guestMemoryFault == nil,
+              !ServedImports.names.contains(symbol.symbol) else { return false }
+        let name = "\(symbol.library):\(symbol.symbol)"
+        if !unservedCalls.contains(name) {
+            unservedCalls.append(name)
+            ImportReport.warn("unserved \(name) answers 0")
+        }
+        frame.returnGPR = 0
+        frame.returnFPR = 0
+        return true
+    }
+
+    private mutating func dispatchServed(_ symbol: GuestImport, frame: inout MORAInvocationFrame,
+                                         readGuest: ((UInt32, Int) -> [UInt8]?)? = nil,
+                                         writeGuest: ((UInt32, [UInt8]) -> Bool)? = nil) -> Bool {
         // Graphite's heap reaches guest memory through this dispatch's closures, and only during it.
         let outer = (heap.memory.reader, heap.memory.writer)
         heap.memory.reader = readGuest

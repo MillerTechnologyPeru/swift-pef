@@ -299,7 +299,13 @@ enum BlueBoxRunner {
                     dispatchImport: { index, frame in
                         guard Int(index) < imports.count else { return false }
                         updateLowMemory()
-                        if traceImports { print("import \(imports[Int(index)].library):\(imports[Int(index)].symbol)") }
+                        if traceImports {
+                            let arguments = withUnsafeBytes(of: frame.gpr) {
+                                $0.bindMemory(to: UInt32.self).prefix(4).map { String($0, radix: 16) }
+                            }
+                            print("import \(imports[Int(index)].library):\(imports[Int(index)].symbol)"
+                                + " (\(arguments.joined(separator: ", ")))")
+                        }
                         return toolbox.dispatch(imports[Int(index)], frame: &frame, readGuest: { address, count in
                             guard count >= 0,
                                   regions.contains(where: { $0.contains(address, byteCount: count) }) else { return nil }

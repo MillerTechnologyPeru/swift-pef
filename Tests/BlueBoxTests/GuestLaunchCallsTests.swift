@@ -72,6 +72,16 @@ import Testing
         #expect(block != 0 && guest.word(block + 8) == 0x4244 && Int16(bitPattern: guest.word(block + 78)) < 0)
     }
 
+    @Test func setGDeviceMakesADeviceCurrent() {
+        let guest = Guest()
+        let device = guest.call("GetMainDevice")
+        guest.call("SetGDevice", [0x7000])
+        #expect(guest.call("GetGDevice") == 0x7000)
+        // No device is the main one.
+        guest.call("SetGDevice", [0])
+        #expect(guest.call("GetGDevice") == device)
+    }
+
     @Test func theMainDeviceIsTheOnlyOne() {
         let guest = Guest()
         let device = guest.call("GetMainDevice")

@@ -182,8 +182,6 @@ struct ToolboxRuntime {
     private static let eventQueueCalls: Set<String> = [
         "WaitNextEvent", "GetNextEvent", "EventAvail", "OSEventAvail", "GetOSEvent", "FlushEvents",
     ]
-    /// The ports with a picture open, whose pen OpenPicture hid.
-    private var openPictures: Set<UInt32> = []
     /// The queue elements PPostEvent gave out, whose events aren't posted yet.
     private var postedElements: [UInt32] = []
     var inputScript: GuestInputScript? {
@@ -513,11 +511,11 @@ struct ToolboxRuntime {
         }
         if symbol.symbol == "OpenPicture" || symbol.symbol == "ClosePicture" {
             // OpenPicture(picFrame) gives a picture and hides the pen until ClosePicture. What is drawn
-            // meanwhile isn't recorded: the picture is an empty one with that frame.
+            // meanwhile goes nowhere: it isn't recorded, so the picture is an empty one with that frame.
             let port = ports.current
             let thePort = globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength }
             if symbol.symbol == "ClosePicture" {
-                if openPictures.remove(port) != nil {
+                if ports.picturePorts.remove(port) != nil {
                     _ = ports.dispatch("ShowPen", frame: &frame, heap: &heap, thePort: thePort)
                 }
                 handledImportCount += 1
@@ -531,7 +529,7 @@ struct ToolboxRuntime {
                 let data = header + bounds + [0, 0, 0, 0, 0x00, 0xFF]
                 let handle = heap.loadedHandle(bytes: [0, UInt8(10 + data.count)] + bounds + data)
                 if handle != 0, ports.dispatch("HidePen", frame: &frame, heap: &heap, thePort: thePort) {
-                    openPictures.insert(port)
+                    ports.picturePorts.insert(port)
                 }
                 frame.returnGPR = handle
             } else {

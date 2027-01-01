@@ -35,7 +35,8 @@ import Testing
     @Test func offersTheWeakLibrariesEveryMacOS9Has() {
         #expect(GuestImport.providesWeakLibrary("ObjectSupportLib"))
         #expect(GuestImport.providesWeakLibrary("ThreadsLib"))
-        #expect(!GuestImport.providesWeakLibrary("QuickTimeLib"))
+        // Gestalt says QuickTime is installed, so its library is there for a program that asks.
+        #expect(GuestImport.providesWeakLibrary("QuickTimeLib"))
         // Some programs import every library weakly, the ones no Mac OS is without included.
         for library in ["InterfaceLib", "MathLib", "DragLib", "DrawSprocketLib", "InputSprocketLib"] {
             #expect(GuestImport.providesWeakLibrary(library), "\(library)")

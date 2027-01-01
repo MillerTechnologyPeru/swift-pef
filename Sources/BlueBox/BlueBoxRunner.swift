@@ -148,7 +148,10 @@ enum BlueBoxRunner {
                 },
                 resolveSymbol: { (library, symbol, name) throws(PEFError) in
                     if symbol.isWeak, !GuestImport.providesWeakSymbol(String(decoding: name, as: UTF8.self),
-                                                                           symbol.symbolClass) { return nil }
+                                                                           symbol.symbolClass,
+                                                                           library: libraryNames[library] ?? "?") {
+                        return nil
+                    }
                     guard let symbolClass = symbol.symbolClass else { throw .malformedLoaderSection }
                     let index = UInt32(imports.count)
                     imports.append(GuestImport(library: libraryNames[library] ?? "?",

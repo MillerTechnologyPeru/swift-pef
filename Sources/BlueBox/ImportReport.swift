@@ -23,7 +23,7 @@ struct ImportReport {
 
         var status: Status {
             if libraryIsWeak, !GuestImport.providesWeakLibrary(library) { return .absent }
-            if isWeak, !GuestImport.providesWeakSymbol(symbol, symbolClass) { return .absent }
+            if isWeak, !GuestImport.providesWeakSymbol(symbol, symbolClass, library: library) { return .absent }
             switch symbolClass {
             case .data, .toc:
                 return library == "InterfaceLib" && symbol == "qd" ? .served : .data

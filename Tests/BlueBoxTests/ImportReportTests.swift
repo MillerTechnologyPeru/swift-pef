@@ -42,7 +42,8 @@ private func oneImportFixture(rawClass: UInt8 = 2, libraryOptions: UInt8 = 0) ->
         #expect(entry("InterfaceLib", "qd", .data).status == .served)
         #expect(entry("InterfaceLib", "SomeGlobal", .data).status == .data)
         #expect(entry("InterfaceLib", "NewHandle", weak: true).status == .served)
-        #expect(entry("InterfaceLib", "NoSuchToolboxCall", weak: true).status == .absent)
+        #expect(entry("InterfaceLib", "NoSuchToolboxCall", weak: true).status == .unserved)
+        #expect(entry("DragLib", "NoSuchDragCall", weak: true).status == .absent)
         #expect(entry("InterfaceLib", "NewHandle", .data, weak: true).status == .absent)
         #expect(entry("NavigationLib", "NavGetFile", weakLibrary: true).status == .absent)
         #expect(entry("ThreadsLib", "NoSuchThreadCall", weakLibrary: true).status == .unserved)
@@ -101,9 +102,27 @@ private func oneImportFixture(rawClass: UInt8 = 2, libraryOptions: UInt8 = 0) ->
     }
 
     @Test func aWeakImportOfAServedCallIsOffered() {
-        #expect(GuestImport.providesWeakSymbol("NewHandle", .tVector))
-        #expect(!GuestImport.providesWeakSymbol("NewHandle", .data))
-        #expect(!GuestImport.providesWeakSymbol("NoSuchToolboxCall", .tVector))
+        #expect(GuestImport.providesWeakSymbol("NewHandle", .tVector, library: "InterfaceLib"))
+        #expect(GuestImport.providesWeakSymbol("AEObjectInit", .tVector, library: "ObjectSupportLib"))
+        #expect(!GuestImport.providesWeakSymbol("NewHandle", .data, library: "InterfaceLib"))
+        #expect(GuestImport.providesWeakSymbol("qd", .data, library: "InterfaceLib"))
+        #expect(!GuestImport.providesWeakSymbol("NoSuchCall", .tVector, library: "NavigationLib"))
+    }
+
+    /// Mac OS 9.2.2 has every call of these two, so a weak import of one BlueBox lacks is still a call
+    /// that stops the run by name, and the report counts it as missing.
+    @Test func aWeakImportFromALibraryMacOSHasWholeIsNeverAbsent() {
+        #expect(GuestImport.providesWeakSymbol("NoSuchToolboxCall", .tVector, library: "InterfaceLib"))
+        #expect(GuestImport.providesWeakSymbol("NoSuchMathCall", .tVector, library: "MathLib"))
+        #expect(!GuestImport.providesWeakSymbol("NoSuchToolboxCall", .tVector, library: "DragLib"))
+        func status(_ library: String, libraryIsWeak: Bool) -> ImportReport.Status {
+            ImportReport.Entry(library: library, symbol: "NoSuchToolboxCall", symbolClass: .tVector,
+                               isWeak: true, libraryIsWeak: libraryIsWeak).status
+        }
+        #expect(status("InterfaceLib", libraryIsWeak: true) == .unserved)
+        #expect(status("InterfaceLib", libraryIsWeak: false) == .unserved)
+        #expect(status("DragLib", libraryIsWeak: true) == .absent)
+        #expect(status("NavigationLib", libraryIsWeak: true) == .absent)
     }
 }
 

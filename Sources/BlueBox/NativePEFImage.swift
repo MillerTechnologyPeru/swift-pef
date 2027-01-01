@@ -87,7 +87,10 @@ final class NativePEFImage {
                 return library.nameOffset
             }, resolveSymbol: { (library, symbol, name) throws(PEFError) in
                 if symbol.isWeak, !GuestImport.providesWeakSymbol(String(decoding: name, as: UTF8.self),
-                                                                       symbol.symbolClass) { return nil }
+                                                                       symbol.symbolClass,
+                                                                       library: libraryNames[library] ?? "?") {
+                    return nil
+                }
                 guard let symbolClass = symbol.symbolClass else { throw .malformedLoaderSection }
                 let imported = GuestImport(library: libraryNames[library] ?? "?",
                                            symbol: String(decoding: name, as: UTF8.self),

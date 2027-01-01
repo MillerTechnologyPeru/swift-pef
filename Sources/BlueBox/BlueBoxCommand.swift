@@ -46,16 +46,40 @@ struct BlueBoxCommand: ParsableCommand {
     @Flag(help: "Print each Toolbox import as it is called.")
     var traceImports = false
 
-    @Argument(help: "The PEF or MacBinary file.")
-    var path: String
+    @Flag(help: "Answer zero to a call BlueBox does not serve and go on, naming each such call once.")
+    var keepGoing = false
+
+    @Flag(help: """
+        List what the programs import and which calls BlueBox does not serve, without running them. \
+        A folder stands for every program in it.
+        """)
+    var reportImports = false
+
+    @Argument(help: "The PEF or MacBinary file. With --report-imports, any number of files and folders.")
+    var paths: [String]
+
+    var path: String { paths[0] }
 
     func validate() throws {
+        if paths.isEmpty { throw ValidationError("Missing the PEF or MacBinary file") }
+        if !reportImports, paths.count > 1 {
+            throw ValidationError("Only --report-imports takes more than one file")
+        }
         if let maxInstructions, maxInstructions <= 0 {
             throw ValidationError("Instruction limit must be a positive integer")
         }
     }
 
     func run() throws {
+        if reportImports {
+            let (reports, skipped) = ImportReport.load(paths: paths)
+            for report in reports { print(report.text) }
+            if reports.count > 1 || reports.contains(where: { $0.count(.unserved) > 0 }) {
+                print(ImportReport.summary(reports))
+            }
+            for line in skipped { FileHandle.standardError.write(Data("bluebox: \(line)\n".utf8)) }
+            Foundation.exit(reports.isEmpty ? 2 : 0)
+        }
         let limit = maxInstructions ?? 100_000
         let framebufferPath = framebuffer
         do {
@@ -81,6 +105,7 @@ struct BlueBoxCommand: ParsableCommand {
             if !window { mapLowMemory() }
             let resources = try application.resourceFork.map { try ResourceFile(bytes: $0) }
             var toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file] + folder)
+            toolbox.keepsGoing = keepGoing
             let fragmentName = file.name
             let showsWindow = window
             #if os(Linux)
@@ -164,6 +189,7 @@ struct BlueBoxCommand: ParsableCommand {
                                         prepared: { image in
                     toolbox = NativeToolbox(screenPixels: toolboxMemory.screenPixels, resources: resources, files: [file] + folder,
                                             image: image, name: fragmentName)
+                    toolbox.keepsGoing = keepGoing
                     #if os(Linux)
                     if showsWindow { toolbox.onSound { SDLAudioOutput() } }
                     #endif
@@ -225,7 +251,8 @@ struct BlueBoxCommand: ParsableCommand {
                 try BlueBoxRunner.run(bytes: bytes, resourceFork: application.resourceFork,
                                      captureFramebuffer: framebufferPath != nil,
                                      files: folder, applicationFile: file,
-                                     entry: entry, maxInstructions: limit, traceImports: traceImports)
+                                     entry: entry, maxInstructions: limit, traceImports: traceImports,
+                                     keepGoing: keepGoing)
             }
             print("Loaded \(report.sectionCount) sections; entry=\(hex(report.codeAddress)), toc=\(hex(report.toc)), sp=\(hex(report.initialStackPointer))")
             print(report.diagnostic)

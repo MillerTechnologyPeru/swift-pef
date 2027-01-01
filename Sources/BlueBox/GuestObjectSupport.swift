@@ -1,3 +1,4 @@
+import PEFKit
 import CMORA
 import Graphite
 
@@ -51,5 +52,14 @@ extension GuestImport {
     /// Whether BlueBox offers a library imported weakly; the others resolve to zero, as absent.
     static func providesWeakLibrary(_ name: String) -> Bool {
         name == GuestObjectSupport.library || name == GuestThreads.library || name == GuestDragManager.library
+    }
+
+    /// Whether a weak import gets an address: a call BlueBox serves does, so a program that tests for it
+    /// finds it. The rest resolve to zero, as absent.
+    static func providesWeakSymbol(_ name: String, _ symbolClass: PEFSymbolClass?) -> Bool {
+        switch symbolClass {
+        case .tVector, .code, .glue: ServedImports.names.contains(name)
+        default: false
+        }
     }
 }

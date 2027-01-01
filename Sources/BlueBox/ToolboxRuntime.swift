@@ -50,6 +50,7 @@ struct ToolboxRuntime {
     private var resourceHandles: [GuestResourceKey: UInt32] = [:]
     /// The System file's keyboard layout, once asked for.
     private var keyboardLayoutHandle: UInt32 = 0
+    private var systemCursorHandles: [Int16: UInt32] = [:]
     /// The in-memory map handle the guest sees for each open resource file, by file number.
     private var mapHandles: [Int16: UInt32] = [:]
     /// The Device Manager's unit table, with no drivers open.
@@ -704,14 +705,33 @@ struct ToolboxRuntime {
                 let registers = bytes.bindMemory(to: UInt32.self)
                 return (Int16(truncatingIfNeeded: registers[0]), registers[1])
             }
-            guard arguments.1 == 0 else { return false } // A guest filter requires callback execution.
+            // The filter procedure isn't called, as ModalDialog's isn't.
             do {
                 let chain = resourceChain
                 let alert = try GuestAlert(id: arguments.0, lookup: { type, id throws(MacError) in try chain.get(type: type, id: id).bytes ?? [] },
                                            parameters: dialogs.parameterText)
+                // What the alert covers comes back when it is dismissed.
+                let pixels = screen.pixels
+                let byteCount = pixels.rowBytes * Int(pixels.bounds.bottom - pixels.bounds.top)
+                let covered = Array(UnsafeRawBufferPointer(start: pixels.baseAddress, count: byteCount))
                 alert.draw(on: screen, fonts: initializeFonts(), font: dialogs.font)
                 pendingAlert = alert
-                return false // Suspend at the import; do not return an invented item number.
+                showScreen()
+                let item: Int
+                if let chosen = modalLoop(alert) {
+                    item = chosen
+                } else if keepsGoing {
+                    // Nobody is there to answer: take the first item, as Return does.
+                    let text = alert.items.filter { !$0.isButton }.map(\.text).joined(separator: " | ")
+                    ImportReport.warn("alert \(alert.id) answered with its first item: \(text)")
+                    item = 1
+                } else {
+                    return false // Suspend at the import; do not return an invented item number.
+                }
+                covered.withUnsafeBytes { pixels.baseAddress.copyMemory(from: $0.baseAddress!, byteCount: byteCount) }
+                pendingAlert = nil
+                showScreen()
+                frame.returnGPR = UInt32(item)
             } catch {
                 lastResourceError = error.code
                 return false
@@ -760,6 +780,11 @@ struct ToolboxRuntime {
                 // The U.S. layout is the System file's, which isn't open; a program reads it to type with.
                 if symbol.symbol == "GetResource", FourCharCode(a[0]) == "KCHR", Int16(truncatingIfNeeded: a[1]) == 0 {
                     frame.returnGPR = keyboardLayout()
+                    if frame.returnGPR != 0 { lastResourceError = 0 }
+                }
+                // So are the I-beam, cross, plus and watch cursors.
+                if symbol.symbol == "GetCursor" {
+                    frame.returnGPR = systemCursor(Int16(truncatingIfNeeded: a[0]))
                     if frame.returnGPR != 0 { lastResourceError = 0 }
                 }
             }
@@ -1171,6 +1196,11 @@ struct ToolboxRuntime {
             let addresses = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(4)) }
             var parameters: [PascalString] = []
             for address in addresses {
+                // NIL stands for no text.
+                guard address != 0 else {
+                    parameters.append(PascalString(lengthPrefixed: [0]))
+                    continue
+                }
                 guard let header = readGuest(address, 1), let length = header.first,
                       let bytes = readGuest(address, Int(length) + 1), bytes.count == Int(length) + 1 else {
                     guestMemoryFault = ToolboxMemoryFault(address: address, write: false)
@@ -1221,6 +1251,10 @@ struct ToolboxRuntime {
                 port.device = screen
                 windowManagerPort = port
                 windows = GuestWindows(quickDraw: quickDraw)
+                // InitWindows leaves the Window Manager port current: a program reads thePort's text
+                // settings before it has opened a port of its own.
+                try? ports.setPort(GuestWindowManager.address, heap: &heap,
+                                   thePort: globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength })
             }
         case "GetWMgrPort":
             guard windowManagerPort != nil, let writeGuest else { return false }
@@ -1718,6 +1752,22 @@ struct ToolboxRuntime {
     }
 
     /// A handle holding the U.S. layout's 'KCHR', 0 without room for it.
+    /// A handle to one of the System file's cursors, made once; zero for an ID it hasn't.
+    private mutating func systemCursor(_ id: Int16) -> UInt32 {
+        if let handle = systemCursorHandles[id] { return handle }
+        guard let bytes = Cursor.system(id: id)?.curs else { return 0 }
+        let handle = heap.newHandle(size: Int32(bytes.count), clear: false)
+        guard handle != 0 else { return 0 }
+        do throws(MacError) {
+            try heap.memory.write(bytes, at: try heap.memory.load32(handle))
+        } catch {
+            heap.keepMemoryFault()
+            return 0
+        }
+        systemCursorHandles[id] = handle
+        return handle
+    }
+
     private mutating func keyboardLayout() -> UInt32 {
         if keyboardLayoutHandle != 0 { return keyboardLayoutHandle }
         let bytes = HostKeys.keyboardResource

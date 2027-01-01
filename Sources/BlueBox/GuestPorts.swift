@@ -10,6 +10,8 @@ struct GuestPorts {
     private(set) var current: UInt32 = 0
     private var ports: [UInt32: Port] = [:]
     /// Color ports keep their patterns here, since their records hold pixel pattern handles.
+    /// The ports with a picture open (OpenPicture).
+    var picturePorts: Set<UInt32> = []
     private var colorPatterns: [UInt32: (pen: Pattern, back: Pattern, fill: Pattern)] = [:]
 
     /// The current graphics device, as GetGWorld says it (0 until a program asks), the main device's handle,
@@ -81,6 +83,8 @@ struct GuestPorts {
         if record.clipRegion != 0 {
             port.clipRegion = try GuestRegionManager.load(record.clipRegion, &heap)
         }
+        // A picture being recorded takes the drawing: none of it reaches the port's pixels.
+        if picturePorts.contains(target) { port.clipRegion = Region() }
         body(port)
         port.store(in: &record)
         // The mirror must not keep pixels that were only a copy.

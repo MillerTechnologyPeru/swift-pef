@@ -659,6 +659,7 @@ enum ServedImports {
         "SetEmptyRgn",
         "SetFPos",
         "SetFrontProcess",
+        "SetGDevice",
         "SetGWorld",
         "SetGrowZone",
         "SetHandleSize",

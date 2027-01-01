@@ -5,7 +5,7 @@ import Graphite
 /// the guest's heap over its own pixels, so every drawing call works on it as on a window's port.
 enum GuestGWorlds {
     static let symbols: Set<String> = [
-        "NewGWorld", "UpdateGWorld", "DisposeGWorld", "GetGWorldDevice", "GetGDevice", "GetGWorld", "SetGWorld", "GetGWorldPixMap", "LockPixels", "UnlockPixels", "CopyBits",
+        "NewGWorld", "UpdateGWorld", "DisposeGWorld", "GetGWorldDevice", "GetGDevice", "SetGDevice", "GetGWorld", "SetGWorld", "GetGWorldPixMap", "LockPixels", "UnlockPixels", "CopyBits",
     ]
 
     private static let depthError: Int16 = -157 // cDepthErr
@@ -188,6 +188,9 @@ enum GuestGWorlds {
                                       at: a[1])
             case "GetGDevice":
                 frame.returnGPR = ports.currentDevice == 0 ? ports.mainDevice : ports.currentDevice
+            case "SetGDevice":
+                // SetGDevice(gdh) leaves the port alone; no device means the main one.
+                ports.currentDevice = a[0] != 0 ? a[0] : ports.mainDevice
             case "GetGWorldDevice":
                 frame.returnGPR = ports.worldDevices[a[0]] ?? 0
             case "SetGWorld":

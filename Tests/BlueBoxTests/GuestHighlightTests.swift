@@ -34,6 +34,8 @@ import Testing
         #expect(color(screen, 7, 7) == RGBColor(red8: 0x33, green8: 0x66, blue8: 0x99))
         // Text stays as it is.
         #expect(color(screen, 8, 8) == .black)
+        // The bit is set again after each use.
+        guest.call("LMSetHiliteMode", [0x7F])
         guest.call("InvertRect", [0x300])
         #expect(color(screen, 7, 7) == .white)
     }

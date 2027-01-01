@@ -54,6 +54,7 @@ extension GuestImport {
     private static let weakLibraries: Set<String> = [
         "InterfaceLib", GuestMathLib.library, GuestObjectSupport.library, GuestThreads.library,
         GuestDragManager.library, GuestDrawSprocket.library, GuestInputSprocket.library,
+        GuestQuickTime.library,
     ]
 
     /// Whether BlueBox offers a library imported weakly; the others resolve to zero, as absent.

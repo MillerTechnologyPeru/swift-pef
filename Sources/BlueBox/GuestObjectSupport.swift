@@ -49,9 +49,19 @@ struct GuestObjectSupport {
 }
 
 extension GuestImport {
+    /// The libraries BlueBox serves, which a program may import weakly: some import all of them that way,
+    /// InterfaceLib included, and would otherwise find nothing there.
+    private static let weakLibraries: Set<String> = [
+        "InterfaceLib", GuestMathLib.library, GuestObjectSupport.library, GuestThreads.library,
+        GuestDragManager.library, GuestDrawSprocket.library, GuestInputSprocket.library,
+    ]
+
     /// Whether BlueBox offers a library imported weakly; the others resolve to zero, as absent.
     static func providesWeakLibrary(_ name: String) -> Bool {
-        name == GuestObjectSupport.library || name == GuestThreads.library || name == GuestDragManager.library
+        #if QuickDraw3D
+        if GuestQuickDraw3D.serves(name) { return true }
+        #endif
+        return weakLibraries.contains(name)
     }
 
     /// Whether a weak import gets an address: a call BlueBox serves does, so a program that tests for it

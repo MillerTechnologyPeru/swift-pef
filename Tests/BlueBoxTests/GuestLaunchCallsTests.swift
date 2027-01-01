@@ -36,6 +36,14 @@ import Testing
         #expect(GuestImport.providesWeakLibrary("ObjectSupportLib"))
         #expect(GuestImport.providesWeakLibrary("ThreadsLib"))
         #expect(!GuestImport.providesWeakLibrary("QuickTimeLib"))
+        // Some programs import every library weakly, the ones no Mac OS is without included.
+        for library in ["InterfaceLib", "MathLib", "DragLib", "DrawSprocketLib", "InputSprocketLib"] {
+            #expect(GuestImport.providesWeakLibrary(library), "\(library)")
+        }
+        // The ones BlueBox has no handlers for stay absent, so a program takes its path without them.
+        for library in ["NavigationLib", "AppearanceLib", "OTClientLib", "URLAccessLib"] {
+            #expect(!GuestImport.providesWeakLibrary(library), "\(library)")
+        }
         let guest = Guest()
         #expect(guest.call("AEObjectInit", library: "ObjectSupportLib") == 0)
         #expect(guest.call("YieldToAnyThread", library: "ThreadsLib") == 0)

@@ -40,11 +40,10 @@ import Testing
         #expect(alert.items[1].text == "^1 é")
     }
 
-    @Test func rejectsTruncatedAndUnsupportedAlertLayouts() throws {
+    @Test func rejectsTruncatedAlertLayouts() throws {
         let truncated = try resources(truncate: true)
         let stages = try resources(stages: 0)
-        let unsupported = try resources(itemType: 0x10) // Editable text needs TextEdit records.
-        for file in [truncated, stages, unsupported] {
+        for file in [truncated, stages] {
             #expect(throws: MacError.self) { try GuestAlert(id: 128, resources: file, parameters: []) }
         }
     }

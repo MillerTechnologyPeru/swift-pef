@@ -129,6 +129,12 @@ final class NativeToolboxMemory {
 struct NativeToolbox {
     private(set) var runtime: ToolboxRuntime
 
+    /// Whether a call no handler serves answers zero and the run goes on.
+    var keepsGoing: Bool {
+        get { runtime.keepsGoing }
+        set { runtime.keepsGoing = newValue }
+    }
+
     /// `screenPixels` is the native screen mapping, which must outlive the toolbox.
     /// `image` gives the Code Fragment Manager the fragment's exports and the InterfaceLib imports.
     init(screenPixels: UnsafeMutableRawPointer? = nil, resources: ResourceFile? = nil, files: [GuestFile] = [],

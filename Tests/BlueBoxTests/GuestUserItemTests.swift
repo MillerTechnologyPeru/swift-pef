@@ -93,4 +93,31 @@ import Testing
         #expect(guest.runtime.takeAppleEventCallback() == nil)
         #expect(guest.read(0x320, 2)! == [0, 1])
     }
+
+    @Test func theFilterSeesEachEventFirst() throws {
+        let guest = try Guest(extra: Self.resources())
+        let dialog = dialog(guest, procedures: [:])
+        // An event the filter leaves alone is the dialog's: Return is the first item.
+        guest.runtime.receive(.key(36, down: true, repeats: false))
+        _ = guest.write(0x320, [0, 0])
+        guest.call("ModalDialog", [0x7000, 0x320])
+        let taken = guest.runtime.takeAppleEventCallback()
+        let call = try #require(taken)
+        #expect(call.vector == 0x7000 && call.arguments.count == 3)
+        #expect(call.arguments[0] == dialog && call.arguments[2] == 0x320)
+        // The event record: a key down.
+        #expect(guest.read(call.arguments[1], 2)! == [0, 3])
+        #expect(guest.read(0x320, 2)! == [0, 0])
+        guest.runtime.completeAppleEventCallback(result: 0, read: guest.read, write: guest.write)
+        #expect(guest.read(0x320, 2)! == [0, 1])
+
+        // One it sees to is over, with the item it named.
+        guest.runtime.receive(.key(36, down: true, repeats: false))
+        guest.call("ModalDialog", [0x7000, 0x320])
+        _ = guest.runtime.takeAppleEventCallback()
+        _ = guest.write(0x320, [0, 7])
+        guest.runtime.completeAppleEventCallback(result: 1, read: guest.read, write: guest.write)
+        #expect(guest.read(0x320, 2)! == [0, 7])
+        #expect(guest.runtime.takeAppleEventCallback() == nil)
+    }
 }

@@ -55,6 +55,8 @@ extension GuestImport {
         "InterfaceLib", GuestMathLib.library, GuestObjectSupport.library, GuestThreads.library,
         GuestDragManager.library, GuestDrawSprocket.library, GuestInputSprocket.library,
         GuestQuickTime.library,
+        // The first Appearance Manager's library, for the calls of it that are served.
+        "AppearanceLib",
     ]
 
     /// Whether BlueBox offers a library imported weakly; the others resolve to zero, as absent.

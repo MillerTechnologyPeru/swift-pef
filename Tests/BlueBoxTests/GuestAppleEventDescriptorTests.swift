@@ -109,7 +109,8 @@ import Testing
         #expect(memory.word(0x314) == 4)
         #expect(memory.read(0x320, 2) == Array("oa".utf8))
         #expect(Int32(bitPattern: call("AEGetParamDesc", [0x208, 0x2D2D2D2D, 0x2A2A2A2A, 0x220], &runtime, memory)) == -1701)
-        #expect(Int32(bitPattern: call("AEGetAttributeDesc", [0x208, 0x65766964, 0x54455854, 0x220], &runtime, memory)) == -1700)
+        // An attribute asked for as a type it can't be made into: errAECoercionFail.
+        #expect(Int32(bitPattern: call("AEGetAttributeDesc", [0x208, 0x65766964, 0x66737320, 0x220], &runtime, memory)) == -1700)
     }
 
     @Test func anEventsDataIsLaidOutAsMacOSsAndMayBeRewrittenByTheProgram() {

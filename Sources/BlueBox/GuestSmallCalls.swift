@@ -4,9 +4,9 @@ import Graphite
 /// Calls with little to them: the Printing Manager with no printer, script and text measuring for one
 /// script written left to right, file odds and ends, and the glue that takes C strings.
 extension ToolboxRuntime {
-    static let smallCallSymbols: Set<String> = [
-        "PrOpen", "PrClose", "PrError", "PrSetError", "PrintDefault", "PrValidate", "PrStlInit", "PrJobInit", "PrDlgMain",
-        "PrOpenDoc", "PrCloseDoc", "PrOpenPage", "PrClosePage", "PrPicFile", "PrStlDialog", "PrJobDialog",
+    static let smallCallSymbols: Set<String> = printingSymbols.union(shortCallSymbols)
+
+    private static let shortCallSymbols: Set<String> = [
         "IUCompPString", "IUEqualPString", "getindstring", "getwtitle", "CharType", "CharacterType",
         "CharacterByteType", "FindScriptRun", "FindWordBreaks", "HiliteText", "GetFormatOrder", "KeyScript",
         "IsMetric", "DrawJustified", "DrawJust", "PortionLine", "PixelToChar", "CharToPixel", "FetchFontInfo",
@@ -14,10 +14,10 @@ extension ToolboxRuntime {
         "SetEOF", "FSpExchangeFiles", "NewAlias", "ResolveAliasFile", "GetColor", "SystemClick", "WakeUpProcess",
         "DILoad", "DIUnload", "DIBadMount", "EnableIdle", "DisableIdle", "CalcVis", "ClipAbove", "PortChanged",
         "SetStdCProcs", "LMSetWindowList", "DragGrayRgn", "GetControlAction",
+        "RegisterAppearanceClient", "UnregisterAppearanceClient", "SetMenuItemModifiers", "DrawControlInCurrentPort",
+        "GetDialogItemAsControl",
     ]
 
-    /// resNotFound: what PrError answers when there is no printer's driver to open.
-    private static let noPrinter: Int32 = -192
 
     /// A character's class for CharacterType: a letter with whether it is upper case, a digit, a blank or
     /// other punctuation.
@@ -54,12 +54,8 @@ extension ToolboxRuntime {
         do throws(MacError) {
             frame.returnGPR = 0
             switch name {
-            // Printing: there is no printer. PrError says so, the dialogs are as if canceled, and a
-            // document has no port to draw a page in.
-            case "PrError": frame.returnGPR = UInt32(bitPattern: Self.noPrinter)
-            case "PrOpen", "PrClose", "PrSetError", "PrintDefault", "PrValidate", "PrStlInit", "PrJobInit", "PrDlgMain",
-                 "PrOpenDoc", "PrCloseDoc", "PrOpenPage", "PrClosePage", "PrPicFile", "PrStlDialog", "PrJobDialog":
-                break
+            case _ where Self.printingSymbols.contains(name):
+                return try printingCall(name, a, frame: &frame)
             case "IUCompPString", "IUEqualPString":
                 // (aStr, bStr, itl2Handle): -1, 0 or 1; IUEqualPString answers 0 for equal and 1 otherwise.
                 let order = Self.compare(try pascal(a[0]), try pascal(a[1]))
@@ -201,6 +197,20 @@ extension ToolboxRuntime {
                 let axis = Int16(truncatingIfNeeded: a[4])
                 let moved = Point(v: axis == 1 ? 0 : pinned.v - start.v, h: axis == 2 ? 0 : pinned.h - start.h)
                 frame.returnGPR = UInt32(UInt16(bitPattern: moved.v)) << 16 | UInt32(UInt16(bitPattern: moved.h))
+            case "RegisterAppearanceClient", "UnregisterAppearanceClient", "SetMenuItemModifiers":
+                // The look is the one there is, whoever asks for it; a menu item's key is drawn with the
+                // command key alone.
+                break
+            case "DrawControlInCurrentPort":
+                guard toolbox("Draw1Control", [a[0]]) != nil else { return false }
+            case "GetDialogItemAsControl":
+                // GetDialogItemAsControl(dialog, item, control): errItemNotControl for an item that is
+                // text, a picture or the program's own.
+                let index = Int(Int16(truncatingIfNeeded: a[1])) - 1
+                let item = dialogWindows[a[0]].flatMap { $0.items.indices.contains(index) ? $0.items[index] : nil }
+                let control = item.flatMap { $0.isControl ? $0.handle : nil } ?? 0
+                try heap.memory.store32(control, at: a[2])
+                frame.returnGPR = control != 0 ? 0 : UInt32(bitPattern: -5603)
             case "GetControlAction":
                 frame.returnGPR = controls.record(of: a[0], heap)?.actionProc ?? 0
             default: return false

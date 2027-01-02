@@ -1612,7 +1612,11 @@ struct ToolboxRuntime {
             let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self)) }
             // A trap the table made an address for is served here; any other pointer is a routine of the guest's
             // own, which the runner calls with the registers after the procInfo (CallUniversalProc only).
-            if windows?.isDefinitionProcedure(a[0]) == true {
+            if a[0] != 0, a[0] == printing.idleRoutine {
+                // A print dialog's standard item procedure, which a program's own calls for the items it
+                // leaves alone: PrDlgMain sees to those once the program's returns.
+                frame.returnGPR = 0
+            } else if windows?.isDefinitionProcedure(a[0]) == true {
                 // CallUniversalProc(definition, procInfo, variant, window, message, param): wCalcRgns is 2.
                 if a[4] & 0xFFFF == 2 {
                     do throws(MacError) {

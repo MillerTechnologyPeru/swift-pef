@@ -38,11 +38,12 @@ import Testing
         // Gestalt says QuickTime is installed, so its library is there for a program that asks.
         #expect(GuestImport.providesWeakLibrary("QuickTimeLib"))
         // Some programs import every library weakly, the ones no Mac OS is without included.
-        for library in ["InterfaceLib", "MathLib", "DragLib", "DrawSprocketLib", "InputSprocketLib"] {
+        // Gestalt says the Appearance Manager is there too.
+        for library in ["InterfaceLib", "MathLib", "DragLib", "DrawSprocketLib", "InputSprocketLib", "AppearanceLib"] {
             #expect(GuestImport.providesWeakLibrary(library), "\(library)")
         }
         // The ones BlueBox has no handlers for stay absent, so a program takes its path without them.
-        for library in ["NavigationLib", "AppearanceLib", "OTClientLib", "URLAccessLib"] {
+        for library in ["NavigationLib", "WindowsLib", "OTClientLib", "URLAccessLib"] {
             #expect(!GuestImport.providesWeakLibrary(library), "\(library)")
         }
         let guest = Guest()

@@ -55,6 +55,13 @@ struct GuestFileManager {
         self.rootID = files.directoryID(ofFolder: sandbox.root) ?? .root
     }
 
+    /// The writable volume as a file dialog shows it: the sandbox's root is the volume's, with its desktop
+    /// folder above, so that the dialog leads to no folder of the host's.
+    var browser: FileBrowser {
+        let volume = FileBrowserVolume(reference: Self.scratchVolume, name: files.volume.name, rootPath: sandbox.root)
+        return FileBrowser(fileSystem: files, volumes: [volume], desktopFolder: sandbox.root + "/Desktop Folder")
+    }
+
     // MARK: Keeping the guest in the sandbox
 
     /// A name the guest can give on the scratch volume: one item of a folder. A colon would make it a path,

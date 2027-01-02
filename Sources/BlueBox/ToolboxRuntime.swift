@@ -69,6 +69,11 @@ struct ToolboxRuntime {
     private var rave = GuestRAVE()
     var dialog: GuestDialog?
 
+    /// ModalDialog's filter procedure, the event it is looking at, and the record that is written to for it.
+    var modalDialogFilter: UInt32 = 0
+    var modalDialogEvent: ClassicEvent?
+    var modalDialogEventRecord: UInt32 = 0
+
     /// The printer that prints to files.
     var printing = GuestPrinting()
 
@@ -2093,6 +2098,8 @@ enum CallbackCompletion {
     case appleEvent(records: UInt32, replyDestination: UInt32?)
     /// A dialog's user item being drawn, with those to draw after it and the ModalDialog to go on with.
     case userItems(rest: [GuestPPCInvocation], window: UInt32, itemHit: UInt32)
+    /// ModalDialog, in the program's filter.
+    case dialogFilter(window: UInt32, itemHit: UInt32)
     /// PrDlgMain, in a procedure of the program's.
     case printDialog(ToolboxRuntime.PrintDialogStep)
 
@@ -2130,6 +2137,11 @@ extension ToolboxRuntime {
             var result: UInt32?
             withGuestMemory(read: read, write: write) { result = $0.continuePrintDialog(step, answer: answer) }
             return result
+        case .dialogFilter(let window, let itemHit):
+            withGuestMemory(read: read, write: write) {
+                $0.continueDialogFilter(window: window, itemHit: itemHit, answer: answer)
+            }
+            return 0
         case .userItems(let rest, let window, let itemHit):
             withGuestMemory(read: read, write: write) { $0.continueUserItems(rest: rest, window: window, itemHit: itemHit) }
             return 0

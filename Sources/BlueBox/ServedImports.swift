@@ -506,6 +506,7 @@ enum ServedImports {
         "NMInstall",
         "NMRemove",
         "NSetTrapAddress",
+        "Name",
         "NamedResource",
         "NavAskSaveChanges",
         "NavCompleteSave",

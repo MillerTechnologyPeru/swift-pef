@@ -2,18 +2,22 @@ import Graphite
 import Testing
 @testable import BlueBox
 
-/// Calls with short answers: printing with no printer, string comparison, dragging an outline, text
+/// Calls with short answers: the Appearance Manager's, string comparison, dragging an outline, text
 /// service documents.
 @Suite struct GuestSmallCallTests {
     private typealias Guest = GuestControlTests.Guest
 
-    @Test func thereIsNoPrinter() throws {
+    @Test func theAppearanceCallsAProgramMakesAreAnswered() throws {
         let guest = try Guest()
-        _ = guest.window()
-        guest.call("PrOpen")
-        #expect(Int16(truncatingIfNeeded: guest.call("PrError")) == -192)
-        #expect(guest.call("PrJobDialog", [0x300]) & 0xFF == 0)
-        guest.call("PrClose")
+        let window = guest.window()
+        #expect(guest.call("RegisterAppearanceClient") == 0)
+        #expect(guest.call("SetMenuItemModifiers", [0x1234, 1, 2]) == 0)
+        let control = guest.call("GetNewControl", [129, window])
+        guest.call("SetPort", [window])
+        guest.call("DrawControlInCurrentPort", [control])
+        // A window that is no dialog has no item that is a control.
+        #expect(Int32(bitPattern: guest.call("GetDialogItemAsControl", [window, 1, 0x300])) == -5603)
+        #expect(guest.long(0x300) == 0)
     }
 
     @Test func stringsCompareByTheirLettersThenTheirCase() throws {

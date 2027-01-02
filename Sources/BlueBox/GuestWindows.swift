@@ -6,7 +6,8 @@ import Graphite
 /// ReferenceTests/Retro68, WindowRecordCapture.c). Fields the program may write itself (the port's pen
 /// and text, windowKind, refCon, clipRgn) are left as they are. There is no window definition procedure
 /// in the guest, but programs call a window's through windowDefProc (to have its regions recalculated), so
-/// the field holds a stand-in that CallUniversalProc answers itself. dataHandle is nil.
+/// the field holds a stand-in that CallUniversalProc answers itself. dataHandle holds the two states of a
+/// window that zooms, and is nil for another.
 final class GuestWindows {
     private final class Entry {
         let window: Window
@@ -44,6 +45,9 @@ final class GuestWindows {
     /// What each window's frame last looked like on the screen.
     var drawn: [UInt32: DrawnFrame] = [:]
     private var entries: [UInt32: Entry] = [:]
+    /// The 'WIND' resource each window GetNewCWindow made came from, which is the ID of its palette's
+    /// 'pltt' resource.
+    private(set) var paletteIDs: [UInt32: Int16] = [:]
     /// The activate events still to be given, one of each as the Window Manager held them.
     private var pendingDeactivate: UInt32?
     private var pendingActivate: UInt32?
@@ -85,10 +89,11 @@ final class GuestWindows {
 
     static let symbols: Set<String> = [
         "NewWindow", "DisposeWindow", "CloseWindow", "FrontWindow", "ShowWindow", "HideWindow", "ShowHide",
-        "SelectWindow", "SendBehind", "HiliteWindow", "MoveWindow", "SizeWindow", "SetWTitle", "GetWTitle",
+        "SelectWindow", "SendBehind", "BringToFront", "HiliteWindow", "MoveWindow", "SizeWindow", "SetWTitle", "GetWTitle",
         "SetWRefCon", "GetWRefCon", "GetWVariant", "BeginUpdate", "EndUpdate", "InvalRect", "ValidRect",
         "InvalRgn", "ValidRgn", "NewCWindow", "FindWindow", "DragWindow", "GrowWindow", "TrackGoAway", "LMGetWindowList",
-        "GetNewWindow", "GetNewCWindow",
+        "GetNewWindow", "GetNewCWindow", "ZoomWindow", "TrackBox",
+        "CollapseWindow", "IsWindowCollapsed",
     ]
 
     /// The frontmost shown window's content box on the screen and its title, for a host that shows the
@@ -200,6 +205,7 @@ final class GuestWindows {
                                         hasGoAway: a[6] & 0xFF != 0, referenceConstant: a[7])
                 guard let window = try newWindow(template, storage: a[0], behind: a[5],
                                                  color: symbol == "NewCWindow", &heap) else { return false }
+                paletteIDs[window] = nil
                 frame.returnGPR = window
             case "GetNewWindow", "GetNewCWindow":
                 // GetNewWindow(windowID, wStorage, behind): nil for a template that isn't there.
@@ -208,6 +214,7 @@ final class GuestWindows {
                       let template = Template(resource: bytes) else { return true }
                 guard let window = try newWindow(template, storage: a[1], behind: a[2],
                                                  color: symbol == "GetNewCWindow", &heap) else { return false }
+                paletteIDs[window] = symbol == "GetNewCWindow" ? Int16(truncatingIfNeeded: a[0]) : nil
                 frame.returnGPR = window
             case "FindWindow":
                 // FindWindow(thePoint, window): the point is passed by value, v in the high half.
@@ -254,6 +261,32 @@ final class GuestWindows {
                     let (width, height) = Self.grownSize(of: content, from: start, to: end, limit: limit)
                     frame.returnGPR = (width, height) == (content.width, content.height) ? 0
                         : UInt32(truncatingIfNeeded: height) << 16 | UInt32(truncatingIfNeeded: width) & 0xFFFF
+                case "TrackBox":
+                    // TrackBox(theWindow, thePt, partCode): whether the button came up on the zoom box.
+                    guard !input.buttonDown else { return false }
+                    let point = input.mouse == .zero ? Self.point(a[1]) : input.mouse
+                    frame.returnGPR = window.isTracking(.zoomBox, at: point) ? 1 : 0
+                case "ZoomWindow":
+                    // ZoomWindow(theWindow, partCode, front): to the standard state for inZoomOut (8), back
+                    // to the user state for inZoomIn (7). The states are the record's, which the program
+                    // may have written; leaving for the standard state keeps where the window was.
+                    guard record.dataHandle != 0 else { break }
+                    let states = try heap.memory.load32(record.dataHandle)
+                    if a[1] & 0xFFFF == 8 {
+                        let user = window.uncollapsedContentBounds
+                        try heap.memory.write(GuestPortCodec.bytes(user), at: states)
+                        try? window.setBounds(try Self.rect(at: states &+ 8, heap), region: .content)
+                    } else {
+                        try? window.setBounds(try Self.rect(at: states, heap), region: .content)
+                    }
+                    if a[2] & 0xFF != 0 { try select(a[0], window, &heap) }
+                case "CollapseWindow":
+                    // CollapseWindow(window, collapse): to its title bar and back. A window with no title
+                    // bar stays as it is.
+                    window.collapse(a[1] & 0xFF != 0)
+                    frame.returnGPR = 0
+                case "IsWindowCollapsed":
+                    frame.returnGPR = window.contentBounds.isEmpty && !window.uncollapsedContentBounds.isEmpty ? 1 : 0
                 case "TrackGoAway":
                     guard !input.buttonDown else { return false }
                     let point = input.mouse == .zero ? Self.point(a[1]) : input.mouse
@@ -267,6 +300,7 @@ final class GuestWindows {
                     if wasFront { try activate(front, replacing: a[0], &heap) }
                 case "ShowHide": try showHide(a[0], window, a[1] & 0xFF != 0, &heap)
                 case "SelectWindow": try select(a[0], window, &heap)
+                case "BringToFront": window.bringToFront()
                 case "SendBehind":
                     // Behind no window is behind them all.
                     if let other = a[1] == 0 ? manager.windows.last : entries[a[1]]?.window { window.sendBehind(other) }
@@ -332,6 +366,13 @@ final class GuestWindows {
 
     /// A port to draw a window's content in, as its controls are, and where the content's top left is;
     /// nil for a window that isn't shown.
+    /// Adds a rectangle of a window's content, in the window's coordinates, to what it has to draw again.
+    func invalidate(_ local: Rect, in address: UInt32) {
+        guard let window = entries[address]?.window else { return }
+        let origin = window.uncollapsedContentBounds.topLeft
+        window.invalidate(local.offsetBy(dh: origin.h, dv: origin.v))
+    }
+
     func contentPort(of address: UInt32) -> (port: Port, origin: Point)? {
         guard let window = entries[address]?.window, window.isVisible,
               let port = screenPort(window.contentRegion, of: window) else { return nil }
@@ -381,14 +422,45 @@ final class GuestWindows {
             if drawn[item.address]?.structure != now[item.address]?.structure,
                let port = screenPort(item.window.contentRegion, of: item.window) {
                 port.paint(item.window.uncollapsedContentBounds, color: .white)
+                // What was in the content went with the paint: the program is asked to draw it again.
+                if drawn[item.address] != nil { item.window.invalidate(item.window.uncollapsedContentBounds) }
             }
             if var frame = item.frame, let port = screenPort(item.window.structureRegion, of: item.window) {
                 frame.isActive = item.isHighlighted
                 draw(frame, structure: item.window.structureRegion.bounds, title: item.window.title.bytes,
                      in: port, fonts: fonts)
+            } else if drawn[item.address] != now[item.address],
+                      let port = screenPort(item.window.structureRegion, of: item.window) {
+                Self.drawBox(structure: item.window.structureRegion.bounds,
+                             content: item.window.uncollapsedContentBounds, in: port)
             }
         }
         drawn = now
+    }
+
+    /// The border of a window without a title bar: a black line around it, and for a dialog box's wider
+    /// border a second line two pixels thick inside that, on white.
+    private static func drawBox(structure: Rect, content: Rect, in port: Port) {
+        func ring(_ outer: Rect, _ thickness: Int16, _ color: RGBColor) {
+            let inner = outer.insetBy(dh: thickness, dv: thickness)
+            port.paint(Rect(top: outer.top, left: outer.left, bottom: inner.top, right: outer.right), color: color)
+            port.paint(Rect(top: inner.bottom, left: outer.left, bottom: outer.bottom, right: outer.right), color: color)
+            port.paint(Rect(top: inner.top, left: outer.left, bottom: inner.bottom, right: inner.left), color: color)
+            port.paint(Rect(top: inner.top, left: inner.right, bottom: inner.bottom, right: outer.right), color: color)
+        }
+        let top = content.top - structure.top, side = content.left - structure.left
+        guard top > 0 else { return }
+        port.paint(Rect(top: structure.top, left: structure.left, bottom: content.top, right: structure.right), color: .white)
+        port.paint(Rect(top: content.bottom, left: structure.left, bottom: structure.bottom, right: structure.right), color: .white)
+        port.paint(Rect(top: content.top, left: structure.left, bottom: content.bottom, right: content.left), color: .white)
+        port.paint(Rect(top: content.top, left: content.right, bottom: content.bottom, right: structure.right), color: .white)
+        ring(structure, 1, .black)
+        if side >= 6 {
+            ring(structure.insetBy(dh: 3, dv: 3), 2, .black)
+        } else if top > 10 {
+            // A title bar: a line under it.
+            port.paint(Rect(top: content.top - 1, left: structure.left, bottom: content.top, right: structure.right), color: .black)
+        }
     }
 
     private func draw(_ frame: PlatinumDocumentFrame, structure: Rect, title: [UInt8], in port: Port,
@@ -438,10 +510,16 @@ final class GuestWindows {
                            _ heap: inout GuestHeap) throws(MacError) -> UInt32? {
         // The floating window definition, WDEF 124, isn't one Graphite has: its windows are laid out
         // as noGrowDocProc's, keeping their own variant.
-        let isFloating = template.procID >> 4 == 124
+        // Nor is a definition the program brings itself as 68k code, which can't be run: such a window
+        // gets the same stand-in.
+        let isFloating = template.procID >> 4 == 124 || template.procID >> 4 > 1
         guard let definition = ClassicWindowDefinition(procID: isFloating ? 4 : template.procID) else { return nil }
         let variant = isFloating ? template.procID & 0x0F : definition.variant
-        let (bounds, title, goAway) = (template.bounds, template.title, template.hasGoAway)
+        var (bounds, title, goAway) = (template.bounds, template.title, template.hasGoAway)
+        // A stand-in's title bar may be taller than the definition's own: it is kept below the menu bar.
+        if template.procID >> 4 > 1, template.procID >> 4 != 124, bounds.top < 42 {
+            bounds = bounds.offsetBy(dh: 0, dv: 42 - bounds.top)
+        }
         let kind = definition.kind(goAway: goAway)
         let window = try manager.newWindow(windowClass: kind.windowClass, attributes: kind.attributes,
                                            bounds: bounds, title: title, definition: definition)
@@ -463,6 +541,12 @@ final class GuestWindows {
         record.definitionProc = try definitionHandle(&heap)
         record.hasGoAway = definition.recordsGoAway(goAway)
         record.zooms = definition.zooms
+        if definition.zooms {
+            // WStateData: the user state, where the window is, and the standard state it zooms out to.
+            record.dataHandle = heap.loadedHandle(bytes: GuestPortCodec.bytes(window.uncollapsedContentBounds)
+                                                  + GuestPortCodec.bytes(window.standardState))
+            guard record.dataHandle != 0 else { throw .memoryFull }
+        }
         record.referenceConstant = template.referenceConstant
         let address = storage != 0 ? storage : heap.newPointer(size: Int32(GuestWindowRecord.byteCount), clear: true)
         guard address != 0 else { throw .memoryFull }
@@ -506,7 +590,7 @@ final class GuestWindows {
         if wasFront { try activate(front, replacing: nil, &heap) }
         ports.forget(address)
         for handle in [record.port.visibleRegion, record.port.clipRegion, record.structureRegion,
-                       record.contentRegion, record.updateRegion, record.titleHandle] {
+                       record.contentRegion, record.updateRegion, record.titleHandle, record.dataHandle] {
             heap.disposeHandle(handle)
         }
         if freeing, entry.ownsRecord { heap.disposePointer(address) }

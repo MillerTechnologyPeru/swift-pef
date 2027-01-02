@@ -16,8 +16,8 @@ import Testing
     @Test(arguments: [(20, ControlPart.pageUp), (95, .thumb), (150, .pageDown), (185, .upButton),
                       (200, .downButton), (250, .none)])
     func bothArrowsAreAtTheEnd(along: Int, part: ControlPart) {
-        #expect(GuestControls.part(at: Point(v: Int16(along), h: 108), of: record()) == part)
-        #expect(GuestControls.part(at: Point(v: 108, h: Int16(along)), of: record(vertical: false)) == part)
+        #expect(GuestControls.scrollBarPart(at: Point(v: Int16(along), h: 108), of: record()) == part)
+        #expect(GuestControls.scrollBarPart(at: Point(v: 108, h: Int16(along)), of: record(vertical: false)) == part)
     }
 
     @Test func aBarThatCannotScrollHasNoParts() {
@@ -29,7 +29,7 @@ import Testing
         var hidden = record()
         hidden.isVisible = false
         for record in [empty, dimmed, hidden] {
-            #expect(GuestControls.part(at: point, of: record) == .none)
+            #expect(GuestControls.scrollBarPart(at: point, of: record) == .none)
         }
     }
 }

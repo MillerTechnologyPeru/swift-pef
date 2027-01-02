@@ -8,12 +8,16 @@ enum GuestGestalt {
         table.replace("sysa", with: .value(Gestalt.Architecture.powerPC.rawValue))
         table.replace("ram ", with: .value(Int32(GuestHeap.byteCount)))
         table.replace("lram", with: .value(Int32(GuestHeap.byteCount)))
-        table.replace("qd  ", with: .value(0)) // Original monochrome QuickDraw, not Color QuickDraw.
+        // gestalt32BitQD13, as Mac OS 9.2.2 answers: the screen is a color device and GWorlds are served.
+        table.replace("qd  ", with: .value(0x0230))
         // The Script Manager's version, as GetScriptManagerVariable(smVersion) answers.
         table.replace("scri", with: .value(Int32(truncatingIfNeeded: ScriptManager.managerVariable(.version))))
         // gestaltDragMgrPresent. A program that needs Mac OS 8.6 or later takes the Drag Manager for granted:
         // BBEdit reports an error on every click in its text without it.
         table.replace("drag", with: .value(1))
+        // gestaltAppearanceExists: the calls of the first Appearance Manager that programs were seen to
+        // make are served. Its version, 'apvr', isn't told, so nothing later than 1.0 is taken for granted.
+        table.replace("appr", with: .value(1))
         // QuickDraw 3D 1.6, served by swift-scene's: gestaltQD3DPresent, and its version, 'q3v '.
         #if QuickDraw3D
         table.replace("qd3d", with: .value(1))

@@ -12,22 +12,28 @@ struct GuestProbeCalls {
     private static let shapeSymbols = Set(verbs.flatMap { verb in
         ["RoundRect", "Arc", "Poly"].map { verb + $0 }
     }).union(["FillRect", "FillOval", "FillRgn"])
+        .union(["Rect", "Oval", "Rgn", "RoundRect", "Arc", "Poly"].map { "FillC" + $0 })
+
+    /// The colors of the pixel patterns GetPixPat made, by their handles.
+    var pixelPatterns: [UInt32: Pattern] = [:]
 
     static let symbols = shapeSymbols.union([
-        "OpenPoly", "ClosePoly", "KillPoly", "OffsetPoly", "ScalePt", "MapPt", "MapRect", "MapRgn", "MapPoly",
+        "DisposePixPat", "OpenPoly", "ClosePoly", "KillPoly", "OffsetPoly", "ScalePt", "MapPt", "MapRect", "MapRgn", "MapPoly",
         "BitMapToRegion", "ScrollRect", "CopyMask", "CharExtra", "QDError", "Random", "StuffHex", "PtToAngle",
         "SlopeFromAngle", "AngleFromSlope", "Fix2SmallFract", "SmallFract2Fix", "RGB2CMY", "CMY2RGB",
         "RGB2HSL", "HSL2RGB", "RGB2HSV", "HSV2RGB", "GetPixel", "GetCPixel", "SetCPixel",
-        "GetPixBaseAddr", "GetPixelsState", "AllowPurgePixels", "NoPurgePixels",
+        "GetPixBaseAddr", "GetPixelsState", "SetPixelsState", "AllowPurgePixels", "NoPurgePixels",
         "PixMap32Bit", "QDDone", "OffscreenVersion",
     ])
 
     /// Returns false for a call that needs a port when none can be drawn into.
     mutating func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
-                           ports: inout GuestPorts, screen: PixelBuffer, globals: UInt32?) -> Bool {
+                           ports: inout GuestPorts, screen: PixelBuffer, globals: UInt32?,
+                           highlight: RGBColor? = nil) -> Bool {
         let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(6)) }
         heap.memory.clearFault()
         do throws(MacError) {
+            if Self.shapeSymbols.contains(symbol) { return try shape(symbol, a, &heap, &ports, screen, highlight) }
             return try perform(symbol, a, &frame, &heap, &ports, screen, globals)
         } catch {
             heap.keepMemoryFault()
@@ -39,9 +45,12 @@ struct GuestProbeCalls {
                                   _ heap: inout GuestHeap, _ ports: inout GuestPorts, _ screen: PixelBuffer,
                                   _ globals: UInt32?) throws(MacError) -> Bool {
         func int16(_ index: Int) -> Int16 { Int16(truncatingIfNeeded: a[index]) }
-        if Self.shapeSymbols.contains(symbol) { return try shape(symbol, a, &heap, &ports, screen) }
+        if Self.shapeSymbols.contains(symbol) { return try shape(symbol, a, &heap, &ports, screen, nil) }
         switch symbol {
         case "QDError": frame.returnGPR = UInt32(bitPattern: Int32(error))
+        case "DisposePixPat":
+            guard pixelPatterns.removeValue(forKey: a[0]) != nil else { return false }
+            heap.disposeHandle(a[0])
         case "OpenPoly":
             let handle = heap.newHandle(size: 10, clear: true)
             guard handle != 0 else { throw .memoryFull }
@@ -171,6 +180,8 @@ struct GuestProbeCalls {
             frame.returnGPR = 0
         case "GetPixBaseAddr": frame.returnGPR = try heap.memory.load32(try heap.memory.load32(a[0]))
         case "GetPixelsState": frame.returnGPR = ports.pixelStates[a[0]] ?? 0
+        // SetPixelsState(pm, state): the locked and purgeable bits GetPixelsState gave.
+        case "SetPixelsState": ports.pixelStates[a[0]] = a[1] & 0xC0
         case "AllowPurgePixels": ports.pixelStates[a[0], default: 0] |= 1 << 6
         case "NoPurgePixels": ports.pixelStates[a[0], default: 0] &= ~(1 << 6)
         case "PixMap32Bit": frame.returnGPR = 0
@@ -182,22 +193,36 @@ struct GuestProbeCalls {
 
     /// Frame, Paint, Erase, Invert and Fill of round rectangles, arcs and polygons, and the other Fills.
     private func shape(_ symbol: String, _ a: [UInt32], _ heap: inout GuestHeap, _ ports: inout GuestPorts,
-                       _ screen: PixelBuffer) throws(MacError) -> Bool {
+                       _ screen: PixelBuffer, _ highlight: RGBColor?) throws(MacError) -> Bool {
         func int16(_ index: Int) -> Int16 { Int16(truncatingIfNeeded: a[index]) }
         guard let verb = Self.verbs.first(where: { symbol.hasPrefix($0) }) else { return false }
-        let kind = String(symbol.dropFirst(verb.count))
+        // FillCRect and the others take a PixPatHandle where FillRect takes a pattern.
+        let takesPixelPattern = symbol.hasPrefix("FillC")
+        let kind = String(symbol.dropFirst(verb.count + (takesPixelPattern ? 1 : 0)))
         let extras = kind == "RoundRect" || kind == "Arc" ? 2 : 0
         let operation: ShapeOperation = switch verb {
         case "Frame": .frame
         case "Paint": .paint
         case "Erase": .erase
         case "Invert": .invert
-        default: .fill(Pattern(try heap.memory.read(a[1 + extras], count: 8)))
+        // A pixel pattern is one GetPixPat made, or another's record, of which only the rows of bits are read.
+        default: .fill(try pattern(a[1 + extras], isPixelPattern: takesPixelPattern, heap))
         }
         let box = kind == "Poly" || kind == "Rgn" ? .zero : try rect(a[0], heap)
         let outline = kind == "Poly" ? try polygon(a[0], &heap) : Polygon(points: [])
         let region = kind == "Rgn" ? try GuestRegionManager.load(a[0], &heap) : Region()
         return try ports.draw(on: screen, heap: &heap) { port in
+            // With the highlight bit of HiliteMode clear, inverting swaps the background and the highlight.
+            if operation == .invert, let highlight, kind == "RoundRect" || kind == "Arc" {
+                GuestDrawing.highlight(within: box, as: highlight, in: port) {
+                    if kind == "RoundRect" {
+                        port.perform(operation, roundRect: box, ovalWidth: int16(1), ovalHeight: int16(2))
+                    } else {
+                        port.perform(operation, arc: box, startAngle: int16(1), arcAngle: int16(2))
+                    }
+                }
+                return
+            }
             switch kind {
             case "Rect": port.perform(operation, rect: box)
             case "Oval": port.perform(operation, oval: box)
@@ -207,6 +232,12 @@ struct GuestProbeCalls {
             default: port.perform(operation, arc: box, startAngle: int16(1), arcAngle: int16(2))
             }
         }
+    }
+
+    private func pattern(_ argument: UInt32, isPixelPattern: Bool, _ heap: GuestHeap) throws(MacError) -> Pattern {
+        guard isPixelPattern else { return Pattern(try heap.memory.read(argument, count: 8)) }
+        if let pattern = pixelPatterns[argument] { return pattern }
+        return Pattern(try heap.memory.read(try heap.memory.load32(argument) &+ 20, count: 8))
     }
 
     /// CopyMask(srcBits, maskBits, dstBits, srcRect, maskRect, dstRect).

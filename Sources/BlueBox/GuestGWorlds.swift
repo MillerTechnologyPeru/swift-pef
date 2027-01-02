@@ -290,7 +290,7 @@ enum GuestGWorlds {
         try GuestRegionManager.store(Region(rect: Rect(top: -32767, left: -32767, bottom: 32767, right: 32767)),
                                      in: clip, &heap)
         try GuestPortCodec.initializeColor(at: port, pixMapHandle: pixMap, portRect: bounds, visibleRegion: visible,
-                                           clipRegion: clip, font: 0, &heap)
+                                           clipRegion: clip, font: 0, isWorld: true, &heap)
         // fgColor and bkColor are black's and white's pixel values at this depth.
         let probe = PixelBuffer(bounds: Rect(top: 0, left: 0, bottom: 1, right: 1), format: PixelFormat(depth: Int(depth))!,
                                 colorTable: GuestPortCodec.colorTable(ofPixMap: try heap.memory.load32(pixMap),

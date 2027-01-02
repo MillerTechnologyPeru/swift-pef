@@ -15,7 +15,7 @@ final class HeadlessMenuManager {
         "GetItemCmd", "SetItemMark", "SetItemStyle", "GetItemStyle", "SetItemIcon", "GetItemIcon",
         "SetMenuItemHierarchicalID", "SetMenuItemTextEncoding", "SetMCEntries", "CalcMenuSize", "InvalMenuBar",
         "CountMItems", "CountMenuItems", "HMGetHelpMenuHandle", "MenuChoice",
-        "EnableItem", "DisableItem",
+        "EnableItem", "DisableItem", "GetNewMBar", "SetMenuBar", "GetMenuBar",
     ]
 
     let port: Port
@@ -106,6 +106,15 @@ final class HeadlessMenuManager {
     }
 
     /// Returns false for a handle that isn't a menu's.
+    /// A menu list for the guest: a count and that many menu IDs, as an 'MBAR' has them.
+    private func menuList(_ ids: [Int16], _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
+        let bytes = GuestPortCodec.bytes(UInt16(ids.count)) + ids.flatMap { GuestPortCodec.bytes(UInt16(bitPattern: $0)) }
+        let handle = heap.newHandle(size: Int32(bytes.count), clear: false)
+        guard handle != 0 else { throw .memoryFull }
+        try heap.memory.write(bytes, at: try heap.memory.load32(handle))
+        return handle
+    }
+
     func dispatch(_ symbol: String, frame: inout MORAInvocationFrame, heap: inout GuestHeap,
                   fonts: FontRegistry, resources: ResourceChain) -> Bool {
         let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(3)) }
@@ -127,6 +136,38 @@ final class HeadlessMenuManager {
                     resourceMenus[short] = handle
                     frame.returnGPR = handle
                 }
+            case "GetNewMBar":
+                // GetNewMBar(menuBarID): an 'MBAR' is a count and that many 'MENU' IDs. Each menu is read as
+                // GetMenu reads it, and the list is the bar the handle stands for until SetMenuBar.
+                frame.returnGPR = 0
+                guard let list = try? resources.get(type: "MBAR", id: short).bytes, list.count >= 2 else { break }
+                let count = min(Int(GuestPortCodec.word(list, 0)), (list.count - 2) / 2)
+                var ids: [Int16] = []
+                for index in 0 ..< count {
+                    let id = Int16(bitPattern: GuestPortCodec.word(list, 2 + index * 2))
+                    if resourceMenus[id].flatMap({ menus[$0] }) == nil {
+                        guard let bytes = try? resources.get(type: "MENU", id: id).bytes,
+                              let menu = try? Menu(bytes: bytes) else { continue }
+                        resourceMenus[id] = try handle(for: menu, &heap)
+                    }
+                    ids.append(id)
+                }
+                frame.returnGPR = try menuList(ids, &heap)
+            case "GetMenuBar":
+                frame.returnGPR = try menuList(bar.menus.map(\.menuID), &heap)
+            case "SetMenuBar":
+                // SetMenuBar(menuList): the bar becomes the list's menus, in its order.
+                guard a[0] != 0 else { break }
+                let size = Int(max(0, heap.handleSize(a[0])))
+                let list = try heap.memory.read(heap.memory.load32(a[0]), count: size)
+                guard list.count >= 2 else { break }
+                bar.clear()
+                for index in 0 ..< min(Int(GuestPortCodec.word(list, 0)), (list.count - 2) / 2) {
+                    let id = Int16(bitPattern: GuestPortCodec.word(list, 2 + index * 2))
+                    guard let menu = menus.values.first(where: { $0.menuID == id }) else { continue }
+                    bar.insert(menu, beforeID: 0)
+                }
+                needsDraw = true
             case "AppendMenu":
                 guard let menu = menus[a[0]] else { return false }
                 menu.append(classic: MacRoman.decode(try Self.string(at: a[1], heap)))
@@ -245,6 +286,9 @@ final class HeadlessMenuManager {
     }
 
     /// A handle to a MenuInfo record naming the menu: its ID, no size yet, all items enabled, its title.
+    /// The menu a handle stands for.
+    func menu(_ handle: UInt32) -> Menu? { menus[handle] }
+
     private func handle(for menu: Menu, _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
         let title = menu.title.bytes
         let handle = heap.newHandle(size: Int32(15 + title.count), clear: true)

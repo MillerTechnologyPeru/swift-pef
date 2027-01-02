@@ -40,11 +40,10 @@ import Testing
         #expect(alert.items[1].text == "^1 é")
     }
 
-    @Test func rejectsTruncatedAndUnsupportedAlertLayouts() throws {
+    @Test func rejectsTruncatedAlertLayouts() throws {
         let truncated = try resources(truncate: true)
         let stages = try resources(stages: 0)
-        let unsupported = try resources(itemType: 0x10) // Editable text needs TextEdit records.
-        for file in [truncated, stages, unsupported] {
+        for file in [truncated, stages] {
             #expect(throws: MacError.self) { try GuestAlert(id: 128, resources: file, parameters: []) }
         }
     }
@@ -75,13 +74,34 @@ import Testing
             registers[0] = 128
             registers[1] = 0x12345678
         }
-        #expect(!runtime.dispatch(stop, frame: &frame))
-        #expect(runtime.pendingAlert == nil)
-        withUnsafeMutableBytes(of: &frame.gpr) { $0.bindMemory(to: UInt32.self)[1] = 0 }
+        // With nobody to answer, the alert stays up whether or not the guest gave a filter, which isn't called.
         frame.returnGPR = 0xDEADBEEF
+        #expect(!runtime.dispatch(stop, frame: &frame))
+        #expect(runtime.pendingAlert?.id == 128)
+        withUnsafeMutableBytes(of: &frame.gpr) { $0.bindMemory(to: UInt32.self)[1] = 0 }
         #expect(!runtime.dispatch(stop, frame: &frame))
         #expect(runtime.pendingAlert?.id == 128)
         #expect(frame.returnGPR == 0xDEADBEEF)
         #expect(runtime.handledImportCount == 1)
+    }
+
+    @Test func anAlertIsAnsweredWithItsFirstItemWhenKeepingGoing() throws {
+        var runtime = ToolboxRuntime(resources: try resources())
+        runtime.keepsGoing = true
+        var frame = MORAInvocationFrame()
+        #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: "InitDialogs", symbolClass: .tVector),
+                                 frame: &frame))
+        func screen() throws -> [UInt8] {
+            let pixels = try #require(runtime.screen)
+            return Array(UnsafeRawBufferPointer(start: pixels.baseAddress, count: GuestQuickDrawGlobals.screenByteCount))
+        }
+        let before = try screen()
+        withUnsafeMutableBytes(of: &frame.gpr) { $0.bindMemory(to: UInt32.self)[0] = 128 }
+        #expect(runtime.dispatch(GuestImport(library: "InterfaceLib", symbol: "StopAlert", symbolClass: .tVector),
+                                 frame: &frame))
+        #expect(frame.returnGPR == 1)
+        #expect(runtime.pendingAlert == nil)
+        // What the alert covered is back.
+        #expect(try screen() == before)
     }
 }

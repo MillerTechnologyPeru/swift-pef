@@ -124,13 +124,15 @@ enum GuestPortCodec {
     }
 
     /// Makes the record at an address a color port over the PixMap, with the application font and black on
-    /// white, leaving its rectangle and regions to be written by the caller.
+    /// white, leaving its rectangle and regions to be written by the caller. An offscreen world's version
+    /// has its low bit set, which is how a program tells one from a window.
     static func initializeColor(at address: UInt32, pixMapHandle: UInt32, portRect: Rect, visibleRegion: UInt32,
-                                clipRegion: UInt32, font: Int16, _ heap: inout GuestHeap) throws(MacError) {
+                                clipRegion: UInt32, font: Int16, isWorld: Bool = false,
+                                _ heap: inout GuestHeap) throws(MacError) {
         var port = [UInt8](repeating: 0, count: GrafPortRecord.byteCount)
         func put(_ value: [UInt8], _ offset: Int) { port.replaceSubrange(offset ..< offset + value.count, with: value) }
         put(bytes(pixMapHandle), 2)
-        put(bytes(colorVersion | 1), 6)
+        put(bytes(colorVersion | (isWorld ? 1 : 0)), 6)
         // grafVars: a handle for the color record (the port's colors and patterns), which no call here reads.
         let variables = heap.newHandle(size: 20, clear: true)
         guard variables != 0 else { throw .memoryFull }

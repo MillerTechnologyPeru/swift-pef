@@ -9,6 +9,14 @@ struct GuestPorts {
     /// The current port's address; 0 before any port is opened.
     private(set) var current: UInt32 = 0
     private var ports: [UInt32: Port] = [:]
+    /// The ports with a picture open (OpenPicture).
+    var picturePorts: [UInt32: OpenPicture] = [:]
+
+    /// A picture being made: its handle, and the pixels that take the port's drawing until ClosePicture.
+    struct OpenPicture {
+        var handle: UInt32
+        var pixels: PixelBuffer
+    }
     /// Color ports keep their patterns here, since their records hold pixel pattern handles.
     private var colorPatterns: [UInt32: (pen: Pattern, back: Pattern, fill: Pattern)] = [:]
 
@@ -29,7 +37,7 @@ struct GuestPorts {
         "MoveTo", "Move", "GetPen", "HidePen", "ShowPen", "PenSize", "PenMode", "PenPat", "PenNormal",
         "GetPenState", "SetPenState", "TextFont", "TextFace", "TextMode", "TextSize", "SpaceExtra",
         "ForeColor", "BackColor", "BackPat", "GetForeColor", "GetBackColor",
-        "RGBForeColor", "RGBBackColor",
+        "RGBForeColor", "RGBBackColor", "OpColor",
     ]
 
     /// The constants ForeColor and BackColor take.
@@ -81,8 +89,17 @@ struct GuestPorts {
         if record.clipRegion != 0 {
             port.clipRegion = try GuestRegionManager.load(record.clipRegion, &heap)
         }
+        // A picture being recorded takes the drawing: none of it reaches the port's pixels.
+        // It is drawn where the picture's frame is, whatever of the port shows.
+        if let picture = picturePorts[target] {
+            port.pixels = picture.pixels
+            port.visibleRegion = Region(rect: picture.pixels.bounds)
+        }
+        let bits = (record.baseAddress, record.rowBytes, record.bounds)
         body(port)
         port.store(in: &record)
+        // The port's own pixels are where they were, whatever took the drawing.
+        (record.baseAddress, record.rowBytes, record.bounds) = bits
         // The mirror must not keep pixels that were only a copy.
         port.pixels = nil
         try bitmap.store(&heap)
@@ -228,6 +245,11 @@ struct GuestPorts {
             case "TextMode": port.text.mode = TransferMode(rawValue: int16(a[0]))
             case "TextSize": port.text.size = int16(a[0])
             case "SpaceExtra": port.text.spaceExtra = Fixed(rawValue: Int32(bitPattern: a[0]))
+            case "OpColor":
+                // OpColor(color): what the arithmetic modes blend with and pin to. The color is kept with
+                // the port here, not in the guest's grafVars, which nothing reads. An old port has none.
+                let color: RGBColor? = try Self.rgb(at: a[0], heap)
+                if let color, try GuestPortCodec.isColor(current, heap) { port.opColor = color }
             case "RGBForeColor", "RGBBackColor", "ForeColor", "BackColor":
                 let foreground = symbol == "RGBForeColor" || symbol == "ForeColor"
                 if try GuestPortCodec.isColor(current, heap) {

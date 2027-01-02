@@ -470,7 +470,7 @@ import Testing
         #expect(table["sysv"] == 0x0900)
         #expect(table["ram "] == Int32(GuestHeap.byteCount))
         #expect(table["lram"] == Int32(GuestHeap.byteCount))
-        #expect(table["qd  "] == 0)
+        #expect(table["qd  "] == 0x0230)
         for selector: UInt32 in [0x70706366, 0x73797331, 0x63617262] { // ppcf, sys1, carb
             // No processor feature bitmap, modern OS version parts, or Carbon claim.
             #expect(table[.init(rawValue: selector)] == nil)

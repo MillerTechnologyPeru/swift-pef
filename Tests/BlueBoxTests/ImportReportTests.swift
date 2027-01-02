@@ -132,8 +132,10 @@ private func oneImportFixture(rawClass: UInt8 = 2, libraryOptions: UInt8 = 0) ->
     static func namesInSource() throws -> [String] {
         let folder = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources/BlueBox")
-        // The command line, the host's window and sound, and this list itself name no Toolbox calls.
+        // The command line, the host's window and sound, an input script's words and this list itself name no
+        // Toolbox calls.
         let skipped: Set<String> = ["ServedImports.swift", "ImportReport.swift", "BlueBoxCommand.swift",
+                                    "GuestInputScript.swift",
                                     "BlueBoxRunner.swift", "GuestScreenWindow.swift", "GuestGestalt.swift"]
         let literal = try NSRegularExpression(pattern: "\"([A-Za-z_][A-Za-z0-9_]{2,})\"")
         var names: Set<String> = []

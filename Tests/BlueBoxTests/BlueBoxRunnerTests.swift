@@ -412,16 +412,17 @@ import PEFKit
             var code: [UInt32] = [0x7FC802A6, 0x3BE20000, 0x38600000,
                                   0x81820004, 0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421,
                                   0x385F0000]
-            // All four strings point to an empty Pascal string in guest data, or to unmapped null.
+            // All four strings point to an empty Pascal string in guest data, or to unmapped low memory.
+            // (NIL stands for no text, so it is not a bad address here.)
             code += valid ? [0x38620028, 0x38820028, 0x38A20028, 0x38C20028]
-                          : [0x38600000, 0x38800000, 0x38A00000, 0x38C00000]
+                          : [0x38600010, 0x38800010, 0x38A00010, 0x38C00010]
             code += [0x81820008, 0x800C0000, 0x804C0004, 0x7C0903A6, 0x4E800421,
                      0x7FC803A6, 0x4E800020]
             let report = try executable(code, imported: true, importedSymbol: "InitDialogs",
                                         secondaryImport: "ParamText").withUnsafeBytes {
                 try BlueBoxRunner.run(bytes: $0)
             }
-            #expect(report.execution.stop == (valid ? .returned : .memoryFault(address: 0, write: false)))
+            #expect(report.execution.stop == (valid ? .returned : .memoryFault(address: 0x10, write: false)))
             #expect(report.handledImportCount == (valid ? 2 : 1))
         }
     }

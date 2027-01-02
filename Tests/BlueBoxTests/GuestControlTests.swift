@@ -119,10 +119,11 @@ import Testing
         #expect(record.isVisible && record.value == 5 && record.maximum == 10 && record.referenceConstant == 1234)
     }
 
-    @Test func onlyScrollBarsInTheProgramsWindowsAreServed() throws {
+    @Test func onlyControlsInTheProgramsWindowsAreServed() throws {
         let guest = try Guest()
         let window = guest.window()
-        #expect(!guest.serves("GetNewControl", [129, window]).served)
+        // A button is a standard control too.
+        #expect(guest.serves("GetNewControl", [129, window]).result != 0)
         #expect(!guest.serves("GetNewControl", [128, 0x1234]).served)
         let missing = guest.serves("GetNewControl", [130, window])
         #expect(missing.served && missing.result == 0)

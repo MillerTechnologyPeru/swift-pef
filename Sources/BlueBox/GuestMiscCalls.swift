@@ -5,7 +5,10 @@ import Graphite
 enum GuestMiscCalls {
     static let symbols: Set<String> = ["SecondsToDate", "OpenDeskAcc", "FSWrite", "FlushVol", "GetVRefNum",
                                        "UppercaseText", "LowercaseText", "UpperString", "GetLabel",
-                                       "HMGetBalloons", "HMIsBalloon", "GetDateTime", "Munger"]
+                                       "HMGetBalloons", "HMIsBalloon", "HMGetBalloonWindow", "HMRemoveBalloon",
+                                       "HMShowBalloon", "GetIntlResource", "GetIntlResourceTable", "GetDateTime", "Munger",
+                                       "AddSearch", "DelSearch", "AddComp", "DelComp", "PicComment",
+                                       "OpenDefaultComponent"]
 
     private static func changeCase(_ byte: UInt8, upper: Bool) -> UInt8 {
         let character = MacRoman.decode([byte])
@@ -87,10 +90,42 @@ enum GuestMiscCalls {
                 let parts = MacDate(classicSeconds: a[0]).parts
                 let words = [parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second, parts.dayOfWeek]
                 try heap.memory.write(words.flatMap { GuestPortCodec.bytes(UInt16(bitPattern: $0)) }, at: a[1])
+            case "AddSearch", "DelSearch", "AddComp", "DelComp":
+                // A device's search and complement procedures, which the Color Manager asks before it
+                // matches a color itself. Colors here are matched without asking, so the procedures are
+                // taken and never called.
+                break
+            case "PicComment":
+                // PicComment(kind, dataSize, dataHandle) goes into the picture being recorded. Nothing is
+                // recorded (OpenPicture), and outside a picture it does nothing.
+                break
+            case "OpenDefaultComponent":
+                // OpenDefaultComponent(componentType, componentSubType): no components are registered, so
+                // there is none of any type to open.
+                frame.returnGPR = 0
             case "HMGetBalloons", "HMIsBalloon":
                 // Balloon help starts off, and there is no Help menu command here to turn it on, so none
                 // is showing either.
                 frame.returnGPR = 0
+            case "HMGetBalloonWindow":
+                // HMGetBalloonWindow(window *): no balloon is up, so its window is NIL.
+                try heap.memory.write(GuestPortCodec.bytes(UInt32(0)), at: a[0])
+                frame.returnGPR = 0
+            case "HMRemoveBalloon":
+                // hmNoBalloonUp.
+                frame.returnGPR = UInt32(bitPattern: -862)
+            case "HMShowBalloon":
+                // hmHelpDisabled: help is off, so no balloon is shown.
+                frame.returnGPR = UInt32(bitPattern: -850)
+            case "GetIntlResource":
+                // GetIntlResource(theID): the System file's international resources aren't here, so there
+                // is none to give; a program falls back on its own formats.
+                frame.returnGPR = 0
+            case "GetIntlResourceTable":
+                // GetIntlResourceTable(script, tableCode, itlHandle *, offset *, length *): NIL and zeros
+                // for a table that can't be found.
+                let a = withUnsafeBytes(of: frame.gpr) { Array($0.bindMemory(to: UInt32.self).prefix(5)) }
+                for address in a[2...] { try heap.memory.write(GuestPortCodec.bytes(UInt32(0)), at: address) }
             case "OpenDeskAcc":
                 // There are no desk accessories to open.
                 frame.returnGPR = 0

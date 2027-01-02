@@ -93,8 +93,7 @@ extension ToolboxRuntime {
             case "ModalDialog":
                 // ModalDialog(filterProc, itemHit), for the front window when it is a dialog.
                 guard let window = toolbox("FrontWindow"), dialogWindows[window] != nil else { return nil }
-                guard let item = try modalDialog(window) else { return false }
-                try heap.memory.write(GuestPortCodec.bytes(UInt16(item)), at: a[1])
+                return try runModalDialog(window, itemHit: a[1])
             case "SetDialogItemText":
                 // SetDialogItemText(item, text): the handle is a text item's, of any dialog.
                 let length = Int(try heap.memory.read(a[1], count: 1)[0])
@@ -121,6 +120,11 @@ extension ToolboxRuntime {
                     return true
                 case "DrawDialog", "UpdateDialog":
                     try drawDialogWindow(a[0])
+                    let calls = userItemCalls(a[0])
+                    if !calls.isEmpty {
+                        _ = toolbox("SetPort", [a[0]])
+                        run(calls, result: 0)
+                    }
                     return true
                 case "AppendDITL":
                     // AppendDITL(dialog, items, method): over the dialog's own, to their right or below them.
@@ -443,12 +447,61 @@ extension ToolboxRuntime {
     }
 
     /// Follows the keys and the mouse until an item is used: its number, or nil with no input to come.
-    mutating func modalDialog(_ window: UInt32) throws(MacError) -> Int? {
+    /// The drawing procedures of a dialog's user items: each is the program's, called with the dialog and
+    /// the item's number.
+    func userItemCalls(_ window: UInt32) -> [GuestPPCInvocation] {
+        guard let dialog = dialogWindows[window] else { return [] }
+        let memory = heap.memory
+        return dialog.items.enumerated().compactMap { index, item in
+            guard item.kind == .userItem, !item.isHidden, item.handle != 0,
+                  let vector = try? GuestRoutineDescriptor.resolve(item.handle, expectedProcInfo: nil,
+                                                                   read: { try? memory.read($0, count: $1) })
+            else { return nil }
+            return GuestPPCInvocation(vector: vector, arguments: [window, UInt32(index + 1)], resultSize: 0)
+        }
+    }
+
+    /// ModalDialog for a program: the item hit is written, unless the program's user items are to be drawn
+    /// first, when the dialog goes on after the last of them returns. False with no input left.
+    mutating func runModalDialog(_ window: UInt32, itemHit: UInt32) throws(MacError) -> Bool {
+        guard let item = try modalDialog(window, pausesForUserItems: true) else { return false }
+        guard item != Self.userItemsDue else {
+            let calls = userItemCalls(window)
+            _ = toolbox("SetPort", [window])
+            pendingAppleEventCallback = calls[0]
+            callbacks.append(.userItems(rest: Array(calls.dropFirst()), window: window, itemHit: itemHit))
+            return true
+        }
+        try heap.memory.write(GuestPortCodec.bytes(UInt16(item)), at: itemHit)
+        return true
+    }
+
+    /// After a user item's procedure returns: the next one, or the dialog again.
+    mutating func continueUserItems(rest: [GuestPPCInvocation], window: UInt32, itemHit: UInt32) {
+        if let next = rest.first {
+            pendingAppleEventCallback = next
+            callbacks.append(.userItems(rest: Array(rest.dropFirst()), window: window, itemHit: itemHit))
+            return
+        }
+        heap.memory.clearFault()
+        if (try? runModalDialog(window, itemHit: itemHit)) != true {
+            // With no input left there is nobody to answer: the default button does.
+            try? heap.memory.write([0, 1], at: itemHit)
+        }
+    }
+
+    /// What `modalDialog` answers with when the program's user items are to be drawn before it goes on.
+    static let userItemsDue = -1
+
+    mutating func modalDialog(_ window: UInt32, pausesForUserItems: Bool = false) throws(MacError) -> Int? {
         // The keys and clicks that work the dialog are the dialog's: the program doesn't get them after.
         let inputMask: UInt16 = 0x003E
         while true {
             guard let dialog = dialogWindows[window] else { return 1 }
-            if dialog.needsDraw { try drawDialogWindow(window) }
+            if dialog.needsDraw {
+                try drawDialogWindow(window)
+                if pausesForUserItems, !userItemCalls(window).isEmpty { return Self.userItemsDue }
+            }
             while let event = events.next(mask: inputMask) {
                 if let item = try dialogEvent(event, in: window) { return item }
             }

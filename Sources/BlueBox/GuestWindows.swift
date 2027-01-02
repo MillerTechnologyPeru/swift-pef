@@ -44,6 +44,11 @@ final class GuestWindows {
     let screen: PixelBuffer?
     /// What each window's frame last looked like on the screen.
     var drawn: [UInt32: DrawnFrame] = [:]
+    /// The windows a program marked as changed since they were saved, the file each shows, and where each
+    /// was before ZoomWindowIdeal took it to its standard state.
+    private var modified: Set<UInt32> = []
+    private var proxies: [UInt32: [UInt8]] = [:]
+    private var userStates: [UInt32: Rect] = [:]
     private var entries: [UInt32: Entry] = [:]
     /// The 'WIND' resource each window GetNewCWindow made came from, which is the ID of its palette's
     /// 'pltt' resource.
@@ -94,7 +99,30 @@ final class GuestWindows {
         "InvalRgn", "ValidRgn", "NewCWindow", "FindWindow", "DragWindow", "GrowWindow", "TrackGoAway", "LMGetWindowList",
         "GetNewWindow", "GetNewCWindow", "ZoomWindow", "TrackBox",
         "CollapseWindow", "IsWindowCollapsed",
+        // The Window Manager of Mac OS 8.5, in WindowsLib.
+        "SetWindowModified", "IsWindowModified", "SetWindowProxyFSSpec", "GetWindowProxyFSSpec",
+        "SetWindowProxyCreatorAndType", "IsWindowPathSelectClick", "WindowPathSelect", "TrackWindowProxyDrag",
+        "RepositionWindow", "IsWindowInStandardState", "ZoomWindowIdeal",
     ]
+
+    /// errWindowDoesNotHaveProxy and errUserWantsToDragWindow.
+    private static let noProxy: Int32 = -5604, dragsWindow: Int32 = -5607
+
+    /// Where ZoomWindowIdeal puts a window whose content would best be a size: that size or as much of it as
+    /// the screen under the menu bar has room for, with the window where it is if it fits there, and moved
+    /// up and left by what it takes if not. A size of zero either way is all the room there is.
+    static func idealStandardState(content: Rect, structure: Rect, idealSize: Point) -> Rect {
+        let screen = GuestQuickDrawGlobals.screenBounds
+        let room = Rect(top: screen.top &+ 20, left: screen.left, bottom: screen.bottom, right: screen.right)
+        let above = content.top &- structure.top, before = content.left &- structure.left
+        let below = structure.bottom &- content.bottom, after = structure.right &- content.right
+        let mostWidth = Int16(room.width) &- before &- after, mostHeight = Int16(room.height) &- above &- below
+        let width = idealSize.h > 0 ? min(idealSize.h, mostWidth) : mostWidth
+        let height = idealSize.v > 0 ? min(idealSize.v, mostHeight) : mostHeight
+        let left = max(room.left &+ before, min(content.left, room.right &- after &- width))
+        let top = max(room.top &+ above, min(content.top, room.bottom &- below &- height))
+        return Rect(top: top, left: left, bottom: top &+ height, right: left &+ width)
+    }
 
     /// The frontmost shown window's content box on the screen and its title, for a host that shows the
     /// program's window by itself.
@@ -284,6 +312,65 @@ final class GuestWindows {
                     // CollapseWindow(window, collapse): to its title bar and back. A window with no title
                     // bar stays as it is.
                     window.collapse(a[1] & 0xFF != 0)
+                    frame.returnGPR = 0
+                case "SetWindowModified":
+                    if a[1] & 0xFF != 0 { modified.insert(a[0]) } else { modified.remove(a[0]) }
+                    frame.returnGPR = 0
+                case "IsWindowModified":
+                    frame.returnGPR = modified.contains(a[0]) ? 1 : 0
+                case "SetWindowProxyFSSpec":
+                    // The file a window shows: kept, though no icon for it is drawn in the title bar.
+                    proxies[a[0]] = try heap.memory.read(a[1], count: 70)
+                    frame.returnGPR = 0
+                case "GetWindowProxyFSSpec":
+                    if let proxy = proxies[a[0]] {
+                        try heap.memory.write(proxy, at: a[1])
+                        frame.returnGPR = 0
+                    } else {
+                        frame.returnGPR = UInt32(bitPattern: Self.noProxy)
+                    }
+                case "SetWindowProxyCreatorAndType", "WindowPathSelect":
+                    frame.returnGPR = 0
+                case "IsWindowPathSelectClick":
+                    frame.returnGPR = 0
+                case "TrackWindowProxyDrag":
+                    // No icon was dragged: the program drags the window, as for any click in its title.
+                    frame.returnGPR = UInt32(bitPattern: Self.dragsWindow)
+                case "RepositionWindow":
+                    // RepositionWindow(window, parentWindow, method): 1 to 3 center it, 7 to 9 put it where
+                    // an alert goes, a fifth of the way down; 4 to 6 cascade it, which for one window is
+                    // where it is. The parent's screen is the only screen.
+                    let method = a[2], content = window.uncollapsedContentBounds
+                    let screen = GuestQuickDrawGlobals.screenBounds
+                    guard (1 ... 3).contains(method) || (7 ... 9).contains(method) else {
+                        frame.returnGPR = 0
+                        break
+                    }
+                    let room = Int16(screen.height) &- 20 &- Int16(content.height)
+                    let top = screen.top &+ 20 &+ ((1 ... 3).contains(method) ? room / 2 : room / 5)
+                    let left = screen.left &+ (Int16(screen.width) &- Int16(content.width)) / 2
+                    window.move(h: left, v: max(top, screen.top &+ 20 &+ (content.top &- window.structureBounds.top)))
+                    frame.returnGPR = 0
+                case "IsWindowInStandardState", "ZoomWindowIdeal":
+                    // IsWindowInStandardState(window, idealSize, idealStandardState) and
+                    // ZoomWindowIdeal(window, partCode, ioIdealSize).
+                    let content = window.uncollapsedContentBounds
+                    let sizeAddress = symbol == "ZoomWindowIdeal" ? a[2] : a[1]
+                    let size = sizeAddress == 0 ? Point.zero : Self.point(try heap.memory.load32(sizeAddress))
+                    let ideal = Self.idealStandardState(content: content, structure: window.structureBounds, idealSize: size)
+                    if symbol == "IsWindowInStandardState" {
+                        if a[2] != 0 { try heap.memory.write(GuestPortCodec.bytes(ideal), at: a[2]) }
+                        frame.returnGPR = content == ideal ? 1 : 0
+                        break
+                    }
+                    // inZoomOut (8) goes to the ideal state, keeping where the window was; inZoomIn (7)
+                    // goes back there.
+                    if a[1] & 0xFFFF == 8 {
+                        userStates[a[0]] = content
+                        try? window.setBounds(ideal, region: .content)
+                    } else if let user = userStates[a[0]] {
+                        try? window.setBounds(user, region: .content)
+                    }
                     frame.returnGPR = 0
                 case "IsWindowCollapsed":
                     frame.returnGPR = window.contentBounds.isEmpty && !window.uncollapsedContentBounds.isEmpty ? 1 : 0

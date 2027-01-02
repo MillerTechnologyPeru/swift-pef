@@ -32,6 +32,11 @@ struct GuestControls {
     private var kinds: [UInt32: ControlKind] = [:]
     /// Each control's data handle.
     private var dataHandles: [UInt32: UInt32] = [:]
+    /// The menu of each pop-up menu control that has one, by its data handle: its chosen item's text is
+    /// what the control shows.
+    var popUpMenus: [UInt32: Menu] = [:]
+    /// The fonts a pop-up's text is drawn with.
+    var fonts: FontRegistry?
     /// The 'CDEF' of each control whose definition is the program's own.
     private var customDefinitions: [UInt32: Int16] = [:]
 
@@ -219,6 +224,7 @@ struct GuestControls {
         dataHandles[handle] = nil
         customDefinitions[handle] = nil
         kinds[record.dataHandle] = nil
+        popUpMenus[record.dataHandle] = nil
     }
 
     private func record(_ handle: UInt32, _ heap: GuestHeap) throws(MacError) -> GuestControlRecord {
@@ -283,6 +289,8 @@ struct GuestControls {
     func customDefinition(of control: UInt32) -> Int16? { customDefinitions[control] }
 
     func variant(of control: UInt32) -> Int16? { variants[control] }
+
+    func isPopUp(_ record: GuestControlRecord) -> Bool { kinds[record.dataHandle] == .popUpMenu }
 
     /// A window's controls, the newest first, as its list has them.
     func handles(of window: UInt32, _ heap: GuestHeap) -> [UInt32] {
@@ -377,6 +385,12 @@ struct GuestControls {
         guard let kind = kinds[record.dataHandle] else { return }
         guard kind == .scrollBar else {
             guard record.isVisible, let (port, origin) = windows.contentPort(of: record.owner) else { return }
+            if let menu = popUpMenus[record.dataHandle] {
+                Self.drawPopUp(record.bounds.offsetBy(dh: origin.h, dv: origin.v), in: port, fonts: fonts,
+                               text: menu.items.indices.contains(Int(record.value) - 1)
+                                   ? menu.items[Int(record.value) - 1].text.bytes : [])
+                return
+            }
             // Graphite draws in the owner's coordinates; the port here is the screen's.
             let control = model(record, at: origin)
             if let pressed, pressed.part != .none, variants.keys.contains(pressed.control),
@@ -399,6 +413,29 @@ struct GuestControls {
                 pixels.setValue(value & 0xFF00_0000 | channels[0] << 16 | channels[1] << 8 | channels[2], at: Point(v: v, h: h))
             }
         }
+    }
+
+    /// A pop-up menu's box as the standard definition drew it before the Appearance Manager: framed in
+    /// black with a shadow to the right and below, its chosen item's text, and a triangle pointing down.
+    private static func drawPopUp(_ bounds: Rect, in port: Port, fonts: FontRegistry?, text: [UInt8]) {
+        let box = Rect(top: bounds.top, left: bounds.left, bottom: bounds.bottom - 1, right: bounds.right - 1)
+        port.paint(Rect(top: box.top + 2, left: box.right, bottom: box.bottom + 1, right: box.right + 1), color: .black)
+        port.paint(Rect(top: box.bottom, left: box.left + 2, bottom: box.bottom + 1, right: box.right + 1), color: .black)
+        port.paint(box, color: .black)
+        port.paint(box.insetBy(dh: 1, dv: 1), color: .white)
+        let middle = box.top + Int16(box.height / 2)
+        for row in Int16(0) ..< 6 {
+            let left = box.right - 18 + row
+            port.paint(Rect(top: middle - 3 + row, left: left, bottom: middle - 2 + row, right: left + 11 - row * 2), color: .black)
+        }
+        guard let fonts else { return }
+        let all = port.clipRegion
+        port.clipRegion = all.intersection(Region(rect: Rect(top: box.top + 1, left: box.left + 1, bottom: box.bottom - 1,
+                                                            right: box.right - 22)))
+        port.foreColor = .black
+        port.move(to: Point(v: box.bottom - 5, h: box.left + 8))
+        fonts.drawText(macRoman: text, in: port)
+        port.clipRegion = all
     }
 
     /// Where a part of a scroll bar is in its own coordinates: an arrow, or the thumb. The pages aren't
@@ -452,6 +489,9 @@ struct GuestControls {
         control.value = Int32(record.value)
         // HiliteControl's 255 and 254 dim a control: it can't be used.
         if record.hilite >= 254 { control.disable() }
+        if let items = popUpMenus[record.dataHandle]?.items, items.indices.contains(Int(record.value) - 1) {
+            control.text = items[Int(record.value) - 1].text.bytes
+        }
         return control
     }
 

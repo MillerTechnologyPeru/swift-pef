@@ -32,6 +32,8 @@ final class NativePEFImage {
     private let importCode: Section
     let entries: PEFEntryPoints
     let imports: [GuestImport]
+    /// The transition vectors of the functions of RAVE's engine, for a program that imports RAVE: 0 without.
+    let raveVectors: UInt32
     /// The InterfaceLib imports at the addresses the application uses, for the Code Fragment Manager.
     let interfaceLibExports: [FragmentSymbol<UInt32>]
     /// The application fragment's own exports, at their actual addresses.
@@ -62,7 +64,7 @@ final class NativePEFImage {
             sections.append(try Section(length: length, kind: section.kind, alignment: alignment))
         }
         let count = UInt64(loader.info.totalImportedSymbolCount)
-        guard let vectorLength = Int(exactly: count * 8),
+        guard let vectorLength = Int(exactly: count == 0 ? 0 : (count + UInt64(GuestRAVE.methods.count)) * 8),
               let codeLength = Int(exactly: count * UInt64(MORA_IMPORT_STUB_SIZE)) else {
             throw BlueBoxError.guestLayoutTooLarge
         }
@@ -122,6 +124,16 @@ final class NativePEFImage {
                     return importCode.address + UInt32(offset)
                 }
             })
+        }
+        // The functions of RAVE's engine, which a program calls through a record.
+        let engineImports = GuestRAVE.engineImports(after: imports)
+        raveVectors = engineImports.isEmpty ? 0 : vectors.address + UInt32(imports.count * 8)
+        for engineImport in engineImports {
+            vectors.mapping.baseAddress.storeBytes(of: UInt32(mora_import_thunk_address()).bigEndian,
+                                                   toByteOffset: imports.count * 8, as: UInt32.self)
+            vectors.mapping.baseAddress.storeBytes(of: UInt32(imports.count).bigEndian,
+                                                   toByteOffset: imports.count * 8 + 4, as: UInt32.self)
+            imports.append(engineImport)
         }
         let allocations = sections.map { section in
             PEFSectionAllocation(guestAddress: section.address,

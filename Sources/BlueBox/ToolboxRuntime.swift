@@ -66,7 +66,7 @@ struct ToolboxRuntime {
     /// can't yet load other fragments, so no other library is available.
     private var fragments = CodeFragmentRegistry<UInt32>()
     private var drawSprocket = GuestDrawSprocket()
-    private var rave = GuestRAVE()
+    var rave = GuestRAVE()
     var dialog: GuestDialog?
 
     /// ModalDialog's filter procedure, the event it is looking at, and the record that is written to for it.
@@ -388,9 +388,12 @@ struct ToolboxRuntime {
             return true
         }
         #endif
-        // RAVE has no drawing engine here, so a program asking for one finds none.
-        if symbol.symbol == "QADeviceGetFirstEngine" || symbol.symbol == "QADeviceGetNextEngine" {
-            frame.returnGPR = 0
+        if symbol.library == GuestRAVE.engineLibrary || GuestRAVE.symbols.contains(symbol.symbol) {
+            guard symbol.library == GuestRAVE.engineLibrary ? rave.method(symbol.symbol, frame: &frame, heap: &heap)
+                                                            : rave.call(symbol.symbol, frame: &frame, heap: &heap) else {
+                if let fault = heap.memoryFault { guestMemoryFault = fault }
+                return false
+            }
             handledImportCount += 1
             return true
         }
@@ -408,12 +411,6 @@ struct ToolboxRuntime {
                 if let fault = heap.memoryFault { guestMemoryFault = fault }
                 return false
             }
-            handledImportCount += 1
-            return true
-        }
-        // RAVE describes no engine: kQANotSupported.
-        if symbol.symbol == "QAEngineGestalt" {
-            frame.returnGPR = 1
             handledImportCount += 1
             return true
         }

@@ -115,7 +115,8 @@ enum BlueBoxRunner {
         let importCount = Int(loader.info.totalImportedSymbolCount)
         guard importCount <= 0x0100_0000 / 8 else { throw BlueBoxError.guestLayoutTooLarge }
         let vectorBase: UInt32 = 0x2000_0000
-        let vectorLength = importCount * 8
+        // With room for the functions of RAVE's engine, which a program calls through a record.
+        let vectorLength = importCount == 0 ? 0 : (importCount + GuestRAVE.methods.count) * 8
         if vectorLength > 0 {
             try memory.commit(at: vectorBase, byteCount: vectorLength)
             regions.append(PPC32MemoryRegion(address: vectorBase, byteCount: UInt32(vectorLength), writable: false))
@@ -179,6 +180,14 @@ enum BlueBoxRunner {
                     return address
                 }
             )
+        }
+        let raveVectors = vectorBase + UInt32(imports.count) * 8
+        let engineImports = GuestRAVE.engineImports(after: imports)
+        for engineImport in engineImports {
+            vectorPointer.storeBytes(of: (PPC32State.importTrapBase + UInt32(imports.count) * 4).bigEndian,
+                                     toByteOffset: imports.count * 8, as: UInt32.self)
+            vectorPointer.storeBytes(of: UInt32(0), toByteOffset: imports.count * 8 + 4, as: UInt32.self)
+            imports.append(engineImport)
         }
         var scratch = [UInt32](repeating: 0, count: allocations.count)
         let entries = try allocations.withUnsafeBufferPointer { sections in
@@ -289,6 +298,7 @@ enum BlueBoxRunner {
         var toolbox = ToolboxRuntime(screenPixels: memory.hostPointer(for: GuestQuickDrawGlobals.screenAddress),
                                      resources: resources, files: files + (applicationFile.map { [$0] } ?? []),
                                      fragmentSymbols: fragmentSymbols, interfaceLibExports: interfaceLibExports)
+        if !engineImports.isEmpty { toolbox.rave.methodVectors = raveVectors }
         toolbox.keepsGoing = keepGoing
         toolbox.inputScript = inputScript
         toolbox.hostFonts = hostFonts

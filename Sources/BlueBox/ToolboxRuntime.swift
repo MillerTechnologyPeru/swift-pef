@@ -422,6 +422,14 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
+        if symbol.library == "NavigationLib", Self.navigationSymbols.contains(symbol.symbol) {
+            guard navigationCall(symbol.symbol, frame: &frame) else {
+                if let fault = heap.memoryFault { guestMemoryFault = fault }
+                return false
+            }
+            handledImportCount += 1
+            return true
+        }
         if Self.standardFileSymbols.contains(symbol.symbol) {
             guard standardFileCall(symbol.symbol, frame: &frame) else {
                 if let fault = heap.memoryFault { guestMemoryFault = fault }
@@ -470,7 +478,7 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
-        guard ["InterfaceLib", "AppearanceLib", "WindowsLib"].contains(symbol.library),
+        guard ["InterfaceLib", "AppearanceLib", "WindowsLib", "NavigationLib"].contains(symbol.library),
               symbol.symbolClass == .tVector || symbol.symbolClass == .code || symbol.symbolClass == .glue else {
             return false
         }

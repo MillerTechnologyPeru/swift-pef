@@ -103,6 +103,9 @@ import Testing
         guest.call("PrDlgMain", [record, 0x5000])
         _ = guest.runtime.takeAppleEventCallback()
         let dialog = guest.call("PrJobInit", [record])
+        // The standard procedure, which a program's own calls through, is answered without running anything.
+        guest.call("CallUniversalProc", [guest.long(dialog + 174), 0x2C0, dialog, 2])
+        #expect(guest.runtime.takeAppleEventCallback() == nil)
         _ = guest.write(dialog + 174, [0, 0, 0x60, 0])
         // Escape is the second item, which the program's procedure is told of; it cancels.
         guest.runtime.receive(.key(53, down: true, repeats: false))

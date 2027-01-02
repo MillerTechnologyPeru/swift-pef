@@ -23,7 +23,7 @@ struct ToolboxRuntime {
     private(set) var handledImportCount: UInt64 = 0
     private(set) var guestMemoryFault: ToolboxMemoryFault?
     private(set) var globalsAddress: UInt32?
-    private(set) var ports = GuestPorts()
+    var ports = GuestPorts()
     /// The guest's windows, once InitWindows has run.
     var windows: GuestWindows?
     var controls = GuestControls()
@@ -68,6 +68,9 @@ struct ToolboxRuntime {
     private var drawSprocket = GuestDrawSprocket()
     private var rave = GuestRAVE()
     var dialog: GuestDialog?
+
+    /// The printer that prints to files.
+    var printing = GuestPrinting()
 
     /// The last text service document's ID.
     var nextTextServiceDocument: UInt32 = 0x5453_0000
@@ -462,7 +465,7 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
-        guard symbol.library == "InterfaceLib",
+        guard symbol.library == "InterfaceLib" || symbol.library == "AppearanceLib",
               symbol.symbolClass == .tVector || symbol.symbolClass == .code || symbol.symbolClass == .glue else {
             return false
         }
@@ -2084,6 +2087,10 @@ enum CallbackCompletion {
     case findControl(ControlSearch)
     case trackDefinition(DefinitionTracking)
     case appleEvent(records: UInt32, replyDestination: UInt32?)
+    /// A dialog's user item being drawn, with those to draw after it and the ModalDialog to go on with.
+    case userItems(rest: [GuestPPCInvocation], window: UInt32, itemHit: UInt32)
+    /// PrDlgMain, in a procedure of the program's.
+    case printDialog(ToolboxRuntime.PrintDialogStep)
 
     var isAppleEvent: Bool {
         if case .appleEvent = self { true } else { false }
@@ -2115,6 +2122,13 @@ extension ToolboxRuntime {
             var result: UInt32?
             withGuestMemory(read: read, write: write) { result = $0.continueTracking(tracking, answer: answer) }
             return result
+        case .printDialog(let step):
+            var result: UInt32?
+            withGuestMemory(read: read, write: write) { result = $0.continuePrintDialog(step, answer: answer) }
+            return result
+        case .userItems(let rest, let window, let itemHit):
+            withGuestMemory(read: read, write: write) { $0.continueUserItems(rest: rest, window: window, itemHit: itemHit) }
+            return 0
         default:
             break
         }

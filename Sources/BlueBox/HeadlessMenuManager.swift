@@ -286,6 +286,9 @@ final class HeadlessMenuManager {
     }
 
     /// A handle to a MenuInfo record naming the menu: its ID, no size yet, all items enabled, its title.
+    /// The menu a handle stands for.
+    func menu(_ handle: UInt32) -> Menu? { menus[handle] }
+
     private func handle(for menu: Menu, _ heap: inout GuestHeap) throws(MacError) -> UInt32 {
         let title = menu.title.bytes
         let handle = heap.newHandle(size: Int32(15 + title.count), clear: true)

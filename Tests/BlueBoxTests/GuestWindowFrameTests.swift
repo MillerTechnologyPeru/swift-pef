@@ -53,6 +53,72 @@ import Testing
         #expect(guest.runtime.windows?.content(of: window) == content)
     }
 
+    @Test func aWindowKeepsWhetherItIsModifiedAndItsFile() throws {
+        let guest = try Guest()
+        let window = guest.window()
+        #expect(guest.call("IsWindowModified", [window]) & 0xFF == 0)
+        #expect(guest.call("SetWindowModified", [window, 1]) == 0)
+        #expect(guest.call("IsWindowModified", [window]) & 0xFF == 1)
+        #expect(guest.call("SetWindowModified", [window, 0]) == 0)
+        #expect(guest.call("IsWindowModified", [window]) & 0xFF == 0)
+        // A window with no file has no proxy; one given a file gives it back.
+        #expect(Int32(bitPattern: guest.call("GetWindowProxyFSSpec", [window, 0x400])) == -5604)
+        let spec = [0xFF, 0x9B, 0, 0, 0, 2, 5] + Array("graph".utf8) + [UInt8](repeating: 0, count: 58)
+        _ = guest.write(0x300, spec)
+        #expect(guest.call("SetWindowProxyFSSpec", [window, 0x300]) == 0)
+        #expect(guest.call("GetWindowProxyFSSpec", [window, 0x400]) == 0)
+        #expect(guest.read(0x400, 70)! == spec)
+        #expect(guest.call("SetWindowProxyCreatorAndType", [window, 0x74747874, 0x54455854, 0xFFFF8000]) == 0)
+        // No icon is there to click or drag: the program is told to drag the window.
+        #expect(guest.call("IsWindowPathSelectClick", [window, 0x300]) & 0xFF == 0)
+        #expect(Int32(bitPattern: guest.call("TrackWindowProxyDrag", [window, 0x0010_0010])) == -5607)
+    }
+
+    @Test func aWindowZoomsToItsIdealSizeAndBack() throws {
+        let guest = try Guest()
+        let window = guest.window()
+        let content = try #require(guest.runtime.windows?.content(of: window))
+        // The ideal size, height then width, fits where the window is.
+        _ = guest.write(0x300, [0, 90, 0, 120])
+        #expect(guest.call("IsWindowInStandardState", [window, 0x300, 0x310]) & 0xFF == 0)
+        let ideal = GuestPortCodec.rect(guest.read(0x310, 8)!, 0)
+        #expect(ideal.width == 120 && ideal.height == 90, "\(ideal) from \(content)")
+        #expect(ideal.top >= 20 && ideal.bottom <= 480 && ideal.left >= 0 && ideal.right <= 640)
+        #expect(guest.call("ZoomWindowIdeal", [window, 8, 0x300]) == 0)
+        #expect(guest.runtime.windows?.content(of: window) == ideal)
+        #expect(guest.call("IsWindowInStandardState", [window, 0x300, 0]) & 0xFF == 1)
+        #expect(guest.call("ZoomWindowIdeal", [window, 7, 0x300]) == 0)
+        #expect(guest.runtime.windows?.content(of: window) == content)
+    }
+
+    @Test func anIdealSizeTooLargeIsTheRoomUnderTheMenuBar() {
+        let content = Rect(top: 100, left: 200, bottom: 200, right: 400)
+        let structure = Rect(top: 80, left: 194, bottom: 206, right: 406)
+        let ideal = GuestWindows.idealStandardState(content: content, structure: structure,
+                                                    idealSize: Point(v: 2000, h: 2000))
+        // The frame fills the screen under the menu bar.
+        #expect(ideal == Rect(top: 40, left: 6, bottom: 474, right: 634))
+        // No size asked for is all the room too.
+        #expect(GuestWindows.idealStandardState(content: content, structure: structure, idealSize: .zero) == ideal)
+    }
+
+    @Test func aWindowIsCenteredOrPutWhereAnAlertGoes() throws {
+        let guest = try Guest()
+        let window = guest.window()
+        let content = try #require(guest.runtime.windows?.content(of: window))
+        #expect(guest.call("RepositionWindow", [window, 0, 1]) == 0)
+        let centered = try #require(guest.runtime.windows?.content(of: window))
+        #expect(centered.width == content.width && centered.height == content.height)
+        #expect(Int(centered.left) + Int(centered.right) == 640)
+        #expect(Int(centered.top) + Int(centered.bottom) == 500)
+        #expect(guest.call("RepositionWindow", [window, 0, 7]) == 0)
+        let alert = try #require(guest.runtime.windows?.content(of: window))
+        #expect(alert.left == centered.left && alert.top < centered.top)
+        // Cascading one window leaves it where it is.
+        #expect(guest.call("RepositionWindow", [window, 0, 4]) == 0)
+        #expect(guest.runtime.windows?.content(of: window) == alert)
+    }
+
     @Test func aMovedWindowAsksToBeDrawnAgain() throws {
         let guest = try Guest()
         let window = guest.window()

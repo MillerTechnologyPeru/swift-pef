@@ -148,6 +148,7 @@ struct NativeToolbox {
         if let name { symbols?.name = name }
         runtime = ToolboxRuntime(screenPixels: screenPixels, resources: resources, files: files,
                                  fragmentSymbols: symbols, interfaceLibExports: image?.interfaceLibExports)
+        runtime.rave.methodVectors = image?.raveVectors ?? 0
     }
 
     /// The addresses of the data imports: QuickDraw's globals for `qd`, and a zero page for the rest.

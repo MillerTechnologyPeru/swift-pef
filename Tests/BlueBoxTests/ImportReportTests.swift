@@ -45,7 +45,7 @@ private func oneImportFixture(rawClass: UInt8 = 2, libraryOptions: UInt8 = 0) ->
         #expect(entry("InterfaceLib", "NoSuchToolboxCall", weak: true).status == .unserved)
         #expect(entry("DragLib", "NoSuchDragCall", weak: true).status == .absent)
         #expect(entry("InterfaceLib", "NewHandle", .data, weak: true).status == .absent)
-        #expect(entry("NavigationLib", "NavGetFile", weakLibrary: true).status == .absent)
+        #expect(entry("URLAccessLib", "URLDownload", weakLibrary: true).status == .absent)
         #expect(entry("ThreadsLib", "NoSuchThreadCall", weakLibrary: true).status == .unserved)
     }
 

@@ -33,6 +33,15 @@ struct GuestDialogWindow {
     var frames: [Rect] = []
     /// The up and down arrow keys answer with these item numbers, for a dialog with a list.
     var arrowItems: (up: Int, down: Int)?
+    /// The files a Navigation Services dialog lists; its background is a theme's grey, as `isShaded` asks.
+    var fileList: GuestFileList?
+    var isShaded = false
+    /// The scroll bar's item, numbered from 0, and the part of it the last press was let go on.
+    var scrollBar: Int?
+    var part: UInt32 = 0
+    /// The last press in the dialog, and the last character typed with no text to edit.
+    var click: (point: Point, when: UInt32, modifiers: UInt16)?
+    var typed: (character: UInt8, when: UInt32)?
 
     /// FindDialogItem: the first item a point of the window is in, numbered from 0.
     func item(at point: Point) -> Int? {
@@ -365,7 +374,12 @@ extension ToolboxRuntime {
         try draw(into: window) { port in
             let all = port.clipRegion
             (port.foreColor, port.backColor) = (.black, .white)
-            port.perform(.erase, rect: size)
+            if dialog.isShaded || dialog.fileList != nil {
+                port.paint(size, color: RGBColor(red8: 0xDD, green8: 0xDD, blue8: 0xDD))
+            } else {
+                port.perform(.erase, rect: size)
+            }
+            dialog.fileList?.draw(in: port, fonts: fonts)
             for (index, item) in dialog.items.enumerated() where !item.isHidden {
                 let rect = item.bounds
                 switch item.kind {
@@ -383,6 +397,7 @@ extension ToolboxRuntime {
                 case .staticText, .editText:
                     guard let string = texts[index] else { break }
                     if item.kind == .editText {
+                        port.paint(rect.insetBy(dh: -3, dv: -3), color: .white)
                         port.perform(.frame, rect: rect.insetBy(dh: -3, dv: -3))
                     }
                     let text = string.replacingOccurrences(of: "\r", with: "\n")
@@ -577,7 +592,11 @@ extension ToolboxRuntime {
                 (dialog.focus, dialog.selectsAll, dialog.needsDraw) = (next, true, true)
                 return nil
             default:
-                guard let focus = dialog.focus, dialog.items.indices.contains(focus) else { return nil }
+                guard let focus = dialog.focus, dialog.items.indices.contains(focus) else {
+                    guard dialog.fileList != nil, character > 32, event.modifiers & 0x0100 == 0 else { return nil }
+                    dialog.typed = (character, event.when)
+                    return Self.typedAtList
+                }
                 var characters = dialog.selectsAll ? [] : try text(of: dialog.items[focus].handle)
                 if character == 8 {
                     if !characters.isEmpty { characters.removeLast() }
@@ -594,6 +613,13 @@ extension ToolboxRuntime {
             let point = Point(v: event.where_.v - content.top, h: event.where_.h - content.left)
             guard let index = dialog.item(at: point) else { return nil }
             let item = dialog.items[index]
+            dialog.click = (point, event.when, event.modifiers)
+            if index == dialog.scrollBar {
+                dialog.part = toolbox("TrackControl", [item.handle, UInt32(UInt16(bitPattern: point.v)) << 16
+                                                           | UInt32(UInt16(bitPattern: point.h)), 0]) ?? 0
+                events.flush(mask: 0x0004)
+                return dialog.part == 0 ? nil : index + 1
+            }
             if item.kind == .editText {
                 (dialog.focus, dialog.selectsAll, dialog.needsDraw) = (index, false, true)
                 return item.isEnabled ? index + 1 : nil
@@ -633,7 +659,7 @@ extension ToolboxRuntime {
 
     /// Drops a pop-up's menu down over its control and follows the mouse until the button is let go: the
     /// item it was on, numbered from 1, or nil for none.
-    private mutating func popUp(_ menu: Menu, over box: Rect, value: Int) -> Int? {
+    mutating func popUp(_ menu: Menu, over box: Rect, value: Int) -> Int? {
         guard let menuManager else { return nil }
         let fonts = initializeFonts()
         var bounds = menuManager.dropdownBounds(of: menu, title: box, fonts: fonts)

@@ -15,9 +15,13 @@ enum GuestGestalt {
         // gestaltDragMgrPresent. A program that needs Mac OS 8.6 or later takes the Drag Manager for granted:
         // BBEdit reports an error on every click in its text without it.
         table.replace("drag", with: .value(1))
-        // gestaltAppearanceExists: the calls of the first Appearance Manager that programs were seen to
-        // make are served. Its version, 'apvr', isn't told, so nothing later than 1.0 is taken for granted.
+        // gestaltAppearanceExists, and its version, 'apvr': 1.1.4, as Mac OS 9 has. The calls of the
+        // Appearance Manager that programs were seen to make are served.
         table.replace("appr", with: .value(1))
+        table.replace("apvr", with: .value(0x0114))
+        // gestaltCFMAttr: the Code Fragment Manager is there, with the calls of CFM-99. A program asks
+        // before it looks for a library it imports weakly, Navigation Services for one.
+        table.replace("cfrg", with: .value(3))
         // QuickDraw 3D 1.6, served by swift-scene's: gestaltQD3DPresent, and its version, 'q3v '.
         #if QuickDraw3D
         table.replace("qd3d", with: .value(1))

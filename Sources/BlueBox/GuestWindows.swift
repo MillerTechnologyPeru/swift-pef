@@ -516,6 +516,13 @@ final class GuestWindows {
                 frame.isActive = item.isHighlighted
                 draw(frame, structure: item.window.structureRegion.bounds, title: item.window.title.bytes,
                      in: port, fonts: fonts)
+                // A movable dialog's title bar is taller than a document's: the rest of it is the frame's grey.
+                let content = item.window.uncollapsedContentBounds
+                let extra = content.top - item.window.structureRegion.bounds.top - 22
+                if extra > 0 {
+                    port.paint(Rect(top: content.top - extra, left: content.left, bottom: content.top, right: content.right),
+                               color: RGBColor(red8: 0xDD, green8: 0xDD, blue8: 0xDD))
+                }
             } else if drawn[item.address] != now[item.address],
                       let port = screenPort(item.window.structureRegion, of: item.window) {
                 Self.drawBox(structure: item.window.structureRegion.bounds,
@@ -648,8 +655,9 @@ final class GuestWindows {
                                                visibleRegion: record.port.visibleRegion,
                                                clipRegion: record.port.clipRegion, font: 1, &heap)
         }
-        // The document windows, procIDs 0, 4, 8 and 12, share the captured frame.
-        let isDocument = !isFloating && [0, 4, 8, 12].contains(template.procID)
+        // The document windows, procIDs 0, 4, 8 and 12, share the captured frame; a movable dialog, 5, has it
+        // without the boxes.
+        let isDocument = !isFloating && [0, 4, 5, 8, 12].contains(template.procID)
         let frame = isDocument
             ? PlatinumDocumentFrame(hasCloseBox: record.hasGoAway, hasZoomBox: definition.zooms) : nil
         entries[address] = Entry(window: window, variant: variant, ownsRecord: storage == 0,

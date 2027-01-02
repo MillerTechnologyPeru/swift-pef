@@ -417,7 +417,7 @@ struct GuestControls {
 
     /// A pop-up menu's box as the standard definition drew it before the Appearance Manager: framed in
     /// black with a shadow to the right and below, its chosen item's text, and a triangle pointing down.
-    private static func drawPopUp(_ bounds: Rect, in port: Port, fonts: FontRegistry?, text: [UInt8]) {
+    static func drawPopUp(_ bounds: Rect, in port: Port, fonts: FontRegistry?, text: [UInt8]) {
         let box = Rect(top: bounds.top, left: bounds.left, bottom: bounds.bottom - 1, right: bounds.right - 1)
         port.paint(Rect(top: box.top + 2, left: box.right, bottom: box.bottom + 1, right: box.right + 1), color: .black)
         port.paint(Rect(top: box.bottom, left: box.left + 2, bottom: box.bottom + 1, right: box.right + 1), color: .black)

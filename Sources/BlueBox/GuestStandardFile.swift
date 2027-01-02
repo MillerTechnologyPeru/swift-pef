@@ -12,7 +12,7 @@ extension ToolboxRuntime {
         "StandardGetFile", "CustomGetFile", "StandardPutFile", "CustomPutFile",
     ]
 
-    private enum FilePicker {
+    enum FilePicker {
         case get(StandardGetFileDialog)
         case put(StandardPutFileDialog)
 
@@ -81,7 +81,7 @@ extension ToolboxRuntime {
                 let length = Int(try heap.memory.read(address, count: 1)[0])
                 return length == 0 ? "" : MacRoman.decode(try heap.memory.read(address &+ 1, count: length))
             }
-            let browser = FileBrowser(fileSystem: fileManager.files)
+            let browser = fileManager.browser
             var picker: FilePicker
             let replyAddress: UInt32
             if name.hasSuffix("PutFile") {
@@ -122,7 +122,7 @@ extension ToolboxRuntime {
     }
 
     /// Shows the dialog and follows it to its reply: nil with no input to come.
-    private mutating func run(_ picker: inout FilePicker) throws(MacError) -> StandardFileReply? {
+    mutating func run(_ picker: inout FilePicker) throws(MacError) -> StandardFileReply? {
         var isPut = false
         var prompt = "", fileName = ""
         if case .put(let dialog) = picker { (isPut, prompt, fileName) = (true, dialog.prompt, dialog.fileName) }
@@ -253,7 +253,7 @@ extension ToolboxRuntime {
     }
 
     /// A question with two buttons, Cancel and the one that agrees: nil with no input to come.
-    private mutating func confirm(_ question: String, yes: String) throws(MacError) -> Bool? {
+    mutating func confirm(_ question: String, yes: String) throws(MacError) -> Bool? {
         func pascal(_ string: String) -> PascalString { PascalString(bytes: Array((MacRoman.encode(string) ?? []).prefix(255))) }
         let items = [
             DialogItem(bounds: Rect(top: 70, left: 220, bottom: 90, right: 300), kind: .button, text: "Cancel"),

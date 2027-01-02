@@ -59,6 +59,8 @@ extension GuestImport {
         "AppearanceLib",
         // The Window Manager of Mac OS 8.5.
         "WindowsLib",
+        // Navigation Services, which Mac OS 8.5 put in Standard File's place.
+        "NavigationLib",
     ]
 
     /// Whether BlueBox offers a library imported weakly; the others resolve to zero, as absent.

@@ -111,6 +111,7 @@ let package = Package(
                 .product(name: "GraphiteEvents", package: "Graphite"),
                 .product(name: "GraphiteSound", package: "Graphite"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
+                .product(name: "SceneRAVE", package: "swift-scene"),
                 .product(name: "QuickDraw3D", package: "swift-scene", condition: .when(traits: ["QuickDraw3D"])),
                 .product(name: "CacaoDBusMenu", package: "Cacao", condition: .when(platforms: [.linux], traits: ["DBusMenus"])),
                 .product(name: "CacaoWayland", package: "Cacao", condition: .when(platforms: [.linux], traits: ["DBusMenus"]))

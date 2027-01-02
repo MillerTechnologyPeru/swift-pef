@@ -1,12 +1,11 @@
 import CMORA
 import Graphite
 
-/// Navigation Services, for a program that finds NavigationLib: NavGetFile and NavPutFile show the dialogs
-/// Standard File's calls show and answer with a NavReplyRecord, whose selection is a list of file
+/// Navigation Services, for a program that finds NavigationLib: NavGetFile and NavPutFile show a dialog and answer with a NavReplyRecord, whose selection is a list of file
 /// specifications; NavAskSaveChanges is an alert with Save, Cancel and Don't Save.
 ///
 /// A program's event, preview and filter procedures aren't called, so NavCustomControl has nothing to
-/// answer, and one file is chosen at a time.
+/// answer.
 extension ToolboxRuntime {
     static let navigationSymbols: Set<String> = [
         "NavServicesCanRun", "NavLibraryVersion", "NavGetDefaultDialogOptions", "NavGetFile", "NavPutFile",
@@ -17,6 +16,8 @@ extension ToolboxRuntime {
     /// bytes each, and what is kept for later. NavReplyRecord is 256.
     private enum NavLayout {
         static let optionsSize = 2048, flags: UInt32 = 2, location: UInt32 = 6
+        static let clientName: UInt32 = 10, windowTitle: UInt32 = 266
+        static let actionButtonLabel: UInt32 = 522, cancelButtonLabel: UInt32 = 778
         static let savedFileName: UInt32 = 1034, message: UInt32 = 1290
         /// kNavDefaultNavDlogOptions: previews, several files, aliases left alone, the default location chosen.
         static let defaultFlags: UInt32 = 0x0000_00E4
@@ -51,13 +52,22 @@ extension ToolboxRuntime {
                 // callBackUD) and NavPutFile(defaultLocation, reply, options, eventProc, fileType,
                 // fileCreator, callBackUD).
                 guard windows != nil else { return false }
-                let browser = FileBrowser(fileSystem: fileManager.files)
-                var picker: FilePicker
+                let browser = fileManager.browser
+                var options = NavDialogOptions()
+                if a[2] != 0 {
+                    options.flags = NavDialogOptionFlags(rawValue: try heap.memory.load32(a[2] &+ NavLayout.flags))
+                    options.clientName = try string(a[2] &+ NavLayout.clientName)
+                    options.windowTitle = try string(a[2] &+ NavLayout.windowTitle)
+                    options.actionButtonLabel = try string(a[2] &+ NavLayout.actionButtonLabel)
+                    options.cancelButtonLabel = try string(a[2] &+ NavLayout.cancelButtonLabel)
+                    options.savedFileName = try string(a[2] &+ NavLayout.savedFileName)
+                    options.message = try string(a[2] &+ NavLayout.message)
+                }
+                var picker: NavigationPicker
                 if name == "NavPutFile" {
-                    let message = a[2] == 0 ? "" : try string(a[2] &+ NavLayout.message)
-                    let saved = a[2] == 0 ? "" : try string(a[2] &+ NavLayout.savedFileName)
-                    picker = .put(try StandardPutFileDialog(browser: browser, prompt: message.isEmpty ? "Save as:" : message,
-                                                            defaultName: saved))
+                    picker = .put(try NavPutFileDialog(browser: browser, options: options,
+                                                       fileType: GraphiteCore.FourCharCode(a[4]),
+                                                       fileCreator: GraphiteCore.FourCharCode(a[5])))
                 } else {
                     // NavTypeList: the program's signature, two bytes kept, the count and the types.
                     var types: [GraphiteCore.FourCharCode]?
@@ -71,30 +81,33 @@ extension ToolboxRuntime {
                             }
                         }
                     }
-                    picker = .get(try StandardGetFileDialog(browser: browser, types: types))
+                    picker = .get(NavGetFileDialog(browser: browser, options: options, types: types))
                 }
                 guard let reply = try run(&picker) else { return false }
                 // NavReplyRecord: the version, validRecord, replacing, isStationery, translationNeeded, the
                 // selection, the script of the name, and what translates the file.
                 var bytes = [UInt8](repeating: 0, count: NavLayout.replySize)
-                bytes[2] = reply.isGood ? 1 : 0
-                bytes[3] = reply.isGood && reply.isReplacing ? 1 : 0
+                bytes[2] = reply.isValid ? 1 : 0
+                bytes[3] = reply.isValid && reply.isReplacing ? 1 : 0
+                bytes[4] = reply.isValid && reply.isStationery ? 1 : 0
                 bytes.replaceSubrange(6 ..< 10, with: Array("null".utf8))
-                bytes.replaceSubrange(14 ..< 16, with: GuestPortCodec.bytes(UInt16(bitPattern: reply.script)))
+                bytes.replaceSubrange(14 ..< 16, with: GuestPortCodec.bytes(UInt16(bitPattern: reply.keyScript)))
                 try heap.memory.write(bytes, at: a[1])
-                guard reply.isGood else {
+                guard reply.isValid else {
                     frame.returnGPR = UInt32(bitPattern: NavLayout.userCanceled)
                     break
                 }
-                // The selection is a list of one file specification.
+                // The selection is a list of file specifications.
                 let list = a[1] &+ NavLayout.selection
-                let spec = GuestFileManager.bytes(reply.file)
-                let scratch = heap.newPointer(size: Int32(spec.count), clear: true)
+                let specs = reply.selection.map { GuestFileManager.bytes($0) }
+                let scratch = heap.newPointer(size: 70, clear: true)
                 guard scratch != 0 else { throw .memoryFull }
                 defer { heap.disposePointer(scratch) }
-                try heap.memory.write(spec, at: scratch)
-                guard toolbox("AECreateList", [0, 0, 0, list]) == 0,
-                      toolbox("AEPutPtr", [list, 0, 0x6673_7320, scratch, UInt32(spec.count)]) == 0 else { throw .memoryFull }
+                guard toolbox("AECreateList", [0, 0, 0, list]) == 0 else { throw .memoryFull }
+                for spec in specs {
+                    try heap.memory.write(spec, at: scratch)
+                    guard toolbox("AEPutPtr", [list, 0, 0x6673_7320, scratch, UInt32(spec.count)]) == 0 else { throw .memoryFull }
+                }
                 frame.returnGPR = 0
             case "NavAskSaveChanges":
                 // NavAskSaveChanges(options, action, reply, eventProc, callBackUD).

@@ -81,7 +81,7 @@ extension ToolboxRuntime {
                 let length = Int(try heap.memory.read(address, count: 1)[0])
                 return length == 0 ? "" : MacRoman.decode(try heap.memory.read(address &+ 1, count: length))
             }
-            let browser = FileBrowser(fileSystem: fileManager.files)
+            let browser = fileManager.browser
             var picker: FilePicker
             let replyAddress: UInt32
             if name.hasSuffix("PutFile") {

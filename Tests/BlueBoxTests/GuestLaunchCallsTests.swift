@@ -40,11 +40,11 @@ import Testing
         // Some programs import every library weakly, the ones no Mac OS is without included.
         // Gestalt says the Appearance Manager is there too, and the Window Manager of Mac OS 8.5 comes with it.
         for library in ["InterfaceLib", "MathLib", "DragLib", "DrawSprocketLib", "InputSprocketLib", "AppearanceLib",
-                        "WindowsLib"] {
+                        "WindowsLib", "NavigationLib"] {
             #expect(GuestImport.providesWeakLibrary(library), "\(library)")
         }
         // The ones BlueBox has no handlers for stay absent, so a program takes its path without them.
-        for library in ["NavigationLib", "OTClientLib", "URLAccessLib"] {
+        for library in ["OTClientLib", "URLAccessLib"] {
             #expect(!GuestImport.providesWeakLibrary(library), "\(library)")
         }
         let guest = Guest()

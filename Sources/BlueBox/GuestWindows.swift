@@ -414,14 +414,45 @@ final class GuestWindows {
             if drawn[item.address]?.structure != now[item.address]?.structure,
                let port = screenPort(item.window.contentRegion, of: item.window) {
                 port.paint(item.window.uncollapsedContentBounds, color: .white)
+                // What was in the content went with the paint: the program is asked to draw it again.
+                if drawn[item.address] != nil { item.window.invalidate(item.window.uncollapsedContentBounds) }
             }
             if var frame = item.frame, let port = screenPort(item.window.structureRegion, of: item.window) {
                 frame.isActive = item.isHighlighted
                 draw(frame, structure: item.window.structureRegion.bounds, title: item.window.title.bytes,
                      in: port, fonts: fonts)
+            } else if drawn[item.address] != now[item.address],
+                      let port = screenPort(item.window.structureRegion, of: item.window) {
+                Self.drawBox(structure: item.window.structureRegion.bounds,
+                             content: item.window.uncollapsedContentBounds, in: port)
             }
         }
         drawn = now
+    }
+
+    /// The border of a window without a title bar: a black line around it, and for a dialog box's wider
+    /// border a second line two pixels thick inside that, on white.
+    private static func drawBox(structure: Rect, content: Rect, in port: Port) {
+        func ring(_ outer: Rect, _ thickness: Int16, _ color: RGBColor) {
+            let inner = outer.insetBy(dh: thickness, dv: thickness)
+            port.paint(Rect(top: outer.top, left: outer.left, bottom: inner.top, right: outer.right), color: color)
+            port.paint(Rect(top: inner.bottom, left: outer.left, bottom: outer.bottom, right: outer.right), color: color)
+            port.paint(Rect(top: inner.top, left: outer.left, bottom: inner.bottom, right: inner.left), color: color)
+            port.paint(Rect(top: inner.top, left: inner.right, bottom: inner.bottom, right: outer.right), color: color)
+        }
+        let top = content.top - structure.top, side = content.left - structure.left
+        guard top > 0 else { return }
+        port.paint(Rect(top: structure.top, left: structure.left, bottom: content.top, right: structure.right), color: .white)
+        port.paint(Rect(top: content.bottom, left: structure.left, bottom: structure.bottom, right: structure.right), color: .white)
+        port.paint(Rect(top: content.top, left: structure.left, bottom: content.bottom, right: content.left), color: .white)
+        port.paint(Rect(top: content.top, left: content.right, bottom: content.bottom, right: structure.right), color: .white)
+        ring(structure, 1, .black)
+        if side >= 6 {
+            ring(structure.insetBy(dh: 3, dv: 3), 2, .black)
+        } else if top > 10 {
+            // A title bar: a line under it.
+            port.paint(Rect(top: content.top - 1, left: structure.left, bottom: content.top, right: structure.right), color: .black)
+        }
     }
 
     private func draw(_ frame: PlatinumDocumentFrame, structure: Rect, title: [UInt8], in port: Port,
@@ -471,10 +502,16 @@ final class GuestWindows {
                            _ heap: inout GuestHeap) throws(MacError) -> UInt32? {
         // The floating window definition, WDEF 124, isn't one Graphite has: its windows are laid out
         // as noGrowDocProc's, keeping their own variant.
-        let isFloating = template.procID >> 4 == 124
+        // Nor is a definition the program brings itself as 68k code, which can't be run: such a window
+        // gets the same stand-in.
+        let isFloating = template.procID >> 4 == 124 || template.procID >> 4 > 1
         guard let definition = ClassicWindowDefinition(procID: isFloating ? 4 : template.procID) else { return nil }
         let variant = isFloating ? template.procID & 0x0F : definition.variant
-        let (bounds, title, goAway) = (template.bounds, template.title, template.hasGoAway)
+        var (bounds, title, goAway) = (template.bounds, template.title, template.hasGoAway)
+        // A stand-in's title bar may be taller than the definition's own: it is kept below the menu bar.
+        if template.procID >> 4 > 1, template.procID >> 4 != 124, bounds.top < 42 {
+            bounds = bounds.offsetBy(dh: 0, dv: 42 - bounds.top)
+        }
         let kind = definition.kind(goAway: goAway)
         let window = try manager.newWindow(windowClass: kind.windowClass, attributes: kind.attributes,
                                            bounds: bounds, title: title, definition: definition)

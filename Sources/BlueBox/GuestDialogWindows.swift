@@ -93,6 +93,7 @@ extension ToolboxRuntime {
             case "ModalDialog":
                 // ModalDialog(filterProc, itemHit), for the front window when it is a dialog.
                 guard let window = toolbox("FrontWindow"), dialogWindows[window] != nil else { return nil }
+                modalDialogFilter = a[0]
                 return try runModalDialog(window, itemHit: a[1])
             case "SetDialogItemText":
                 // SetDialogItemText(item, text): the handle is a text item's, of any dialog.
@@ -464,7 +465,24 @@ extension ToolboxRuntime {
     /// ModalDialog for a program: the item hit is written, unless the program's user items are to be drawn
     /// first, when the dialog goes on after the last of them returns. False with no input left.
     mutating func runModalDialog(_ window: UInt32, itemHit: UInt32) throws(MacError) -> Bool {
-        guard let item = try modalDialog(window, pausesForUserItems: true) else { return false }
+        let memory = heap.memory
+        let filter = modalDialogFilter == 0 ? nil
+            : try? GuestRoutineDescriptor.resolve(modalDialogFilter, expectedProcInfo: nil,
+                                                  read: { try? memory.read($0, count: $1) })
+        guard let item = try modalDialog(window, pausesForUserItems: true, pausesForFilter: filter != nil) else {
+            return false
+        }
+        if item == Self.filterDue, let filter, let event = modalDialogEvent {
+            // filter(dialog, &event, &itemHit): true when it has seen to the event, and said which item.
+            if modalDialogEventRecord == 0 { modalDialogEventRecord = heap.newPointer(size: 16, clear: true) }
+            guard modalDialogEventRecord != 0 else { throw .memoryFull }
+            try heap.memory.write(Array(GuestPostedEvent.bytes(event).dropFirst(6)), at: modalDialogEventRecord)
+            pendingAppleEventCallback = GuestPPCInvocation(vector: filter,
+                                                           arguments: [window, modalDialogEventRecord, itemHit],
+                                                           resultSize: 1)
+            callbacks.append(.dialogFilter(window: window, itemHit: itemHit))
+            return true
+        }
         guard item != Self.userItemsDue else {
             let calls = userItemCalls(window)
             _ = toolbox("SetPort", [window])
@@ -490,10 +508,31 @@ extension ToolboxRuntime {
         }
     }
 
+    /// After the program's filter returns: done if it saw to the event; otherwise the dialog does what it
+    /// would have, and goes on.
+    mutating func continueDialogFilter(window: UInt32, itemHit: UInt32, answer: UInt32) {
+        guard answer & 0xFF == 0, let event = modalDialogEvent else { return }
+        modalDialogEvent = nil
+        heap.memory.clearFault()
+        do throws(MacError) {
+            if let item = try dialogEvent(event, in: window) {
+                try heap.memory.write(GuestPortCodec.bytes(UInt16(item)), at: itemHit)
+            } else if try !runModalDialog(window, itemHit: itemHit) {
+                try heap.memory.write([0, 1], at: itemHit)
+            }
+        } catch {
+            heap.keepMemoryFault()
+        }
+    }
+
+    /// What `modalDialog` answers with when an event is the program's filter's to see first.
+    static let filterDue = -2
+
     /// What `modalDialog` answers with when the program's user items are to be drawn before it goes on.
     static let userItemsDue = -1
 
-    mutating func modalDialog(_ window: UInt32, pausesForUserItems: Bool = false) throws(MacError) -> Int? {
+    mutating func modalDialog(_ window: UInt32, pausesForUserItems: Bool = false,
+                              pausesForFilter: Bool = false) throws(MacError) -> Int? {
         // The keys and clicks that work the dialog are the dialog's: the program doesn't get them after.
         let inputMask: UInt16 = 0x003E
         while true {
@@ -503,6 +542,10 @@ extension ToolboxRuntime {
                 if pausesForUserItems, !userItemCalls(window).isEmpty { return Self.userItemsDue }
             }
             while let event = events.next(mask: inputMask) {
+                if pausesForFilter {
+                    modalDialogEvent = event
+                    return Self.filterDue
+                }
                 if let item = try dialogEvent(event, in: window) { return item }
             }
             if dialogWindows[window]?.needsDraw == true { continue }

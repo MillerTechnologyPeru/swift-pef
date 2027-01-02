@@ -93,6 +93,7 @@ final class GuestWindows {
         "SetWRefCon", "GetWRefCon", "GetWVariant", "BeginUpdate", "EndUpdate", "InvalRect", "ValidRect",
         "InvalRgn", "ValidRgn", "NewCWindow", "FindWindow", "DragWindow", "GrowWindow", "TrackGoAway", "LMGetWindowList",
         "GetNewWindow", "GetNewCWindow", "ZoomWindow", "TrackBox",
+        "CollapseWindow", "IsWindowCollapsed",
     ]
 
     /// The frontmost shown window's content box on the screen and its title, for a host that shows the
@@ -279,6 +280,13 @@ final class GuestWindows {
                         try? window.setBounds(try Self.rect(at: states, heap), region: .content)
                     }
                     if a[2] & 0xFF != 0 { try select(a[0], window, &heap) }
+                case "CollapseWindow":
+                    // CollapseWindow(window, collapse): to its title bar and back. A window with no title
+                    // bar stays as it is.
+                    window.collapse(a[1] & 0xFF != 0)
+                    frame.returnGPR = 0
+                case "IsWindowCollapsed":
+                    frame.returnGPR = window.contentBounds.isEmpty && !window.uncollapsedContentBounds.isEmpty ? 1 : 0
                 case "TrackGoAway":
                     guard !input.buttonDown else { return false }
                     let point = input.mouse == .zero ? Self.point(a[1]) : input.mouse

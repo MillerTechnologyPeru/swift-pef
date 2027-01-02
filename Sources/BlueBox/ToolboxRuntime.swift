@@ -470,7 +470,7 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
-        guard symbol.library == "InterfaceLib" || symbol.library == "AppearanceLib",
+        guard ["InterfaceLib", "AppearanceLib", "WindowsLib"].contains(symbol.library),
               symbol.symbolClass == .tVector || symbol.symbolClass == .code || symbol.symbolClass == .glue else {
             return false
         }

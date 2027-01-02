@@ -69,6 +69,16 @@ struct ToolboxRuntime {
     private var rave = GuestRAVE()
     var dialog: GuestDialog?
 
+    /// The last text service document's ID.
+    var nextTextServiceDocument: UInt32 = 0x5453_0000
+
+    /// Keeps a refused access for the runner to report.
+    mutating func noteFault(_ fault: ToolboxMemoryFault) { guestMemoryFault = fault }
+    /// The dialogs that are windows, by their window.
+    var dialogWindows: [UInt32: GuestDialogWindow] = [:]
+    /// The menus a pop-up control has added its fonts or resources to.
+    var filledPopUpMenus: Set<UInt32> = []
+
     /// A color port for a dialog: over what the screen shows, at its depth.
     mutating func dialogPort() throws(MacError) -> UInt32 {
         if let port = drawSprocket.shownPort { return port }
@@ -121,7 +131,9 @@ struct ToolboxRuntime {
             } else {
                 let destination = GuestPortCodec.rect(try heap.memory.read(a[1], count: 8), 0)
                 guard let screen else { return false }
-                _ = try ports.draw(on: screen, heap: &heap) { picture.draw(in: $0, destination: destination) }
+                // A picture's text is drawn with the fonts there are.
+                let fonts = initializeFonts()
+                _ = try ports.draw(on: screen, heap: &heap) { picture.draw(in: $0, destination: destination, text: fonts) }
             }
         } catch {
             heap.keepMemoryFault()
@@ -287,7 +299,7 @@ struct ToolboxRuntime {
         return true
     }
 
-    private mutating func dispatchServed(_ symbol: GuestImport, frame: inout MORAInvocationFrame,
+    mutating func dispatchServed(_ symbol: GuestImport, frame: inout MORAInvocationFrame,
                                          readGuest: ((UInt32, Int) -> [UInt8]?)? = nil,
                                          writeGuest: ((UInt32, [UInt8]) -> Bool)? = nil) -> Bool {
         // Graphite's heap reaches guest memory through this dispatch's closures, and only during it.
@@ -397,6 +409,27 @@ struct ToolboxRuntime {
             handledImportCount += 1
             return true
         }
+        if Self.smallCallSymbols.contains(symbol.symbol) {
+            guard smallCall(symbol.symbol, frame: &frame) else { return false }
+            handledImportCount += 1
+            return true
+        }
+        if Self.standardFileSymbols.contains(symbol.symbol) {
+            guard standardFileCall(symbol.symbol, frame: &frame) else {
+                if let fault = heap.memoryFault { guestMemoryFault = fault }
+                return false
+            }
+            handledImportCount += 1
+            return true
+        }
+        if Self.dialogWindowSymbols.contains(symbol.symbol), let served = dialogWindowCall(symbol.symbol, frame: &frame) {
+            guard served else {
+                if let fault = heap.memoryFault { guestMemoryFault = fault }
+                return false
+            }
+            handledImportCount += 1
+            return true
+        }
         if ["GetNewDialog", "ModalDialog", "DisposeDialog", "GetDialogItem", "GetDialogItemText"].contains(symbol.symbol) {
             guard dialogCall(symbol.symbol, frame: &frame) else {
                 if let fault = heap.memoryFault { guestMemoryFault = fault }
@@ -424,7 +457,8 @@ struct ToolboxRuntime {
             return true
         }
         if symbol.library == GuestMathLib.library {
-            guard GuestMathLib.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
+            guard GuestMathLib.complexDispatch(symbol.symbol, frame: &frame, heap: &heap)
+                    || GuestMathLib.dispatch(symbol.symbol, frame: &frame, heap: &heap) else { return false }
             handledImportCount += 1
             return true
         }
@@ -510,13 +544,20 @@ struct ToolboxRuntime {
             return true
         }
         if symbol.symbol == "OpenPicture" || symbol.symbol == "ClosePicture" {
-            // OpenPicture(picFrame) gives a picture and hides the pen until ClosePicture. What is drawn
-            // meanwhile goes nowhere: it isn't recorded, so the picture is an empty one with that frame.
+            // OpenPicture(picFrame) gives a picture, and until ClosePicture what the port is asked to draw
+            // goes to pixels of the frame's size instead of the port's own. The picture is then those
+            // pixels: an image of what was drawn, not its shapes and text.
             let port = ports.current
-            let thePort = globalsAddress.map { $0 + GuestQuickDrawGlobals.publicPrefixLength }
             if symbol.symbol == "ClosePicture" {
-                if ports.picturePorts.remove(port) != nil {
-                    _ = ports.dispatch("ShowPen", frame: &frame, heap: &heap, thePort: thePort)
+                if let open = ports.picturePorts.removeValue(forKey: port),
+                   let frame = try? heap.memory.read(((try? heap.memory.load32(open.handle)) ?? 0) + 2, count: 8) {
+                    let data = Picture.bytes(drawing: open.pixels, frame: GuestPortCodec.rect(frame, 0))
+                    heap.setHandleSize(open.handle, Int32(data.count))
+                    let address = ((try? heap.memory.load32(open.handle)) ?? 0)
+                    if address != 0, heap.handleSize(open.handle) == Int32(data.count) {
+                        try? heap.memory.write(data, at: address)
+                    }
+                    heap.memory.clearFault()
                 }
                 handledImportCount += 1
                 return true
@@ -528,8 +569,13 @@ struct ToolboxRuntime {
                 let header: [UInt8] = [0x00, 0x11, 0x02, 0xFF, 0x0C, 0x00, 0xFF, 0xFE, 0, 0, 0, 0x48, 0, 0, 0, 0x48, 0, 0]
                 let data = header + bounds + [0, 0, 0, 0, 0x00, 0xFF]
                 let handle = heap.loadedHandle(bytes: [0, UInt8(10 + data.count)] + bounds + data)
-                if handle != 0, ports.dispatch("HidePen", frame: &frame, heap: &heap, thePort: thePort) {
-                    ports.picturePorts.insert(port)
+                let rect = GuestPortCodec.rect(bounds, 0)
+                // A frame too large to keep pixels for leaves the picture an empty one.
+                if handle != 0, port != 0, ports.picturePorts[port] == nil, rect.width > 0, rect.height > 0,
+                   Int(rect.width) * Int(rect.height) <= 4096 * 4096 {
+                    let pixels = PixelBuffer(bounds: rect, format: .argb32)
+                    pixels.fill(rect, with: 0xFFFF_FFFF)
+                    ports.picturePorts[port] = GuestPorts.OpenPicture(handle: handle, pixels: pixels)
                 }
                 frame.returnGPR = handle
             } else {
@@ -808,7 +854,7 @@ struct ToolboxRuntime {
             let pointer = withUnsafeBytes(of: frame.gpr) { $0.bindMemory(to: UInt32.self)[0] }
             if routineDescriptors.remove(pointer) != nil { heap.disposePointer(pointer) }
         case "AECoerceDesc", "AECoercePtr", "AECreateDesc", "AEDuplicateDesc", "AEDisposeDesc", "AEGetDescData", "AEGetDescDataSize",
-             "AECreateList", "AECountItems", "AEPutDesc", "AEPutPtr", "AEGetNthDesc", "AEDeleteItem",
+             "AECreateList", "AECountItems", "AEPutDesc", "AEPutPtr", "AEGetNthDesc", "AEGetNthPtr", "AEDeleteItem",
              "AEGetAttributeDesc", "AEGetParamDesc", "AEGetAttributePtr", "AEGetParamPtr", "AECreateAppleEvent", "AEProcessAppleEvent", "AESend",
              "AEPutParamPtr", "AEPutParamDesc", "AESizeOfParam", "AEDeleteParam", "AEPutAttributeDesc",
              "AEPutAttributePtr", "GetNextEvent", "EventAvail", "WaitNextEvent", "OSEventAvail":
@@ -868,6 +914,22 @@ struct ToolboxRuntime {
                 return (Int16(truncatingIfNeeded: registers[0]), registers[1])
             }
             // The filter procedure isn't called, as ModalDialog's isn't.
+            if windows != nil {
+                // With a Window Manager the alert is a dialog of its own window.
+                heap.memory.clearFault()
+                do throws(MacError) {
+                    if let answer = try alertWindow(id: arguments.0) {
+                        guard let item = answer ?? (keepsGoing ? 1 : nil) else { return false }
+                        if answer == nil { ImportReport.warn("alert \(arguments.0) answered with its first item") }
+                        frame.returnGPR = UInt32(item)
+                        handledImportCount += 1
+                        return true
+                    }
+                } catch {
+                    heap.keepMemoryFault()
+                    if let fault = heap.memoryFault { guestMemoryFault = fault; return false }
+                }
+            }
             do {
                 let chain = resourceChain
                 let alert = try GuestAlert(id: arguments.0, lookup: { type, id throws(MacError) in try chain.get(type: type, id: id).bytes ?? [] },
@@ -2268,6 +2330,21 @@ extension ToolboxRuntime {
             }
             if a[3] != 0 { try Coding.write(a[3], bytes: Coding.word(item.keyword.rawValue), using: write) }
             try appleEventDescriptors.store(item.descriptor, at: a[4], heap: &heap, write: write)
+        case "AEGetNthPtr":
+            // AEGetNthPtr(list, index, desiredType, keyword, typeCode, dataPtr, maximumSize, actualSize).
+            let value = try appleEventDescriptors.load(at: a[0], heap: &heap, read: read)
+            guard value.isList || value.isRecord else { throw MacError.wrongDataType }
+            let item = try value.item(at: Int(Int32(bitPattern: a[1])))
+            var descriptor = item.descriptor
+            if a[2] != DescriptorType.wildCard.rawValue, a[2] != descriptor.type.rawValue {
+                descriptor = try appleEventHandlers.coerce(descriptor.fromBigEndian(), to: FourCharCode(a[2])).toBigEndian()
+            }
+            guard Int32(bitPattern: a[6]) >= 0 else { throw MacError.parameter }
+            if a[3] != 0 { try Coding.write(a[3], bytes: Coding.word(item.keyword.rawValue), using: write) }
+            try Coding.write(a[4], bytes: Coding.word(descriptor.type.rawValue), using: write)
+            try Coding.write(a[7], bytes: Coding.word(UInt32(descriptor.bytes.count)), using: write)
+            let bytes = Array(descriptor.bytes.prefix(Int(a[6])))
+            if !bytes.isEmpty { try Coding.write(a[5], bytes: bytes, using: write) }
         case "AEDuplicateDesc":
             let value = try appleEventDescriptors.load(at: a[0], heap: &heap, read: read)
             try appleEventDescriptors.store(value, at: a[1], heap: &heap, write: write)
@@ -2298,10 +2375,20 @@ extension ToolboxRuntime {
                 try Coding.write(a[3], bytes: Coding.word(DescriptorType.null.rawValue) + Coding.word(0), using: write)
             }
             guard value.isAppleEvent else { throw MacError.notAppleEvent }
-            guard let item = attribute ? value.attribute(FourCharCode(a[1])) : value[FourCharCode(a[1])] else {
+            guard var item = attribute ? value.attribute(FourCharCode(a[1])) : value[FourCharCode(a[1])] else {
                 throw MacError.descriptorNotFound
             }
-            guard a[2] == DescriptorType.wildCard.rawValue || a[2] == item.type.rawValue else { throw MacError.coercionFailed }
+            if a[2] != DescriptorType.wildCard.rawValue, a[2] != item.type.rawValue {
+                if a[2] == DescriptorType.list.rawValue {
+                    // Anything asked for as a list is a list of itself, as an 'odoc' event's one file is.
+                    var list = Descriptor.list()
+                    try list.put(item, at: 0)
+                    item = list
+                } else {
+                    // What the standard coercions and the program's own can make of it.
+                    item = try appleEventHandlers.coerce(item.fromBigEndian(), to: FourCharCode(a[2])).toBigEndian()
+                }
+            }
             if name.hasSuffix("Ptr") {
                 guard Int32(bitPattern: a[5]) >= 0 else { throw MacError.parameter }
                 try Coding.write(a[3], bytes: Coding.word(item.type.rawValue), using: write)

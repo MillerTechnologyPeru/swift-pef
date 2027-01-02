@@ -220,7 +220,9 @@ struct BlueBoxCommand: ParsableCommand {
                     toolbox.onWaitForInput {
                         guard let screenWindow, !screenWindow.isClosed else { return nil }
                         usleep(10_000)
-                        screenWindow.poll()
+                        // What a call draws while it waits (an alert, a menu held open, a dialog) is shown
+                        // as it changes: the program makes no call of its own meanwhile.
+                        screenWindow.refresh(front: nil)
                         return screenWindow.takeInput()
                     }
                 }) { serve($0, &$1, $2) }

@@ -38,6 +38,21 @@ import Testing
         #expect(content.left == 6)
     }
 
+    @Test func aWindowCollapsesToItsTitleBarAndBack() throws {
+        let guest = try Guest()
+        let window = guest.window()
+        let content = try #require(guest.runtime.windows?.content(of: window))
+        #expect(guest.call("IsWindowCollapsed", [window]) & 0xFF == 0)
+        #expect(guest.call("CollapseWindow", [window, 1]) == 0)
+        #expect(guest.call("IsWindowCollapsed", [window]) & 0xFF == 1)
+        // Where its content was is the desktop's again.
+        let screen = try #require(guest.runtime.screen)
+        #expect(screen.color(at: Point(v: content.bottom - 2, h: content.left + 2)) == .white)
+        #expect(guest.call("CollapseWindow", [window, 0]) == 0)
+        #expect(guest.call("IsWindowCollapsed", [window]) & 0xFF == 0)
+        #expect(guest.runtime.windows?.content(of: window) == content)
+    }
+
     @Test func aMovedWindowAsksToBeDrawnAgain() throws {
         let guest = try Guest()
         let window = guest.window()

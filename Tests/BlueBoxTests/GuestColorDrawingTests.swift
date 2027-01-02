@@ -28,7 +28,7 @@ import Testing
         try #require(guest.runtime.screen).color(at: Point(v: 40 + v, h: 10 + h))
     }
 
-    @Test func anOpenPictureIsEmptyAndHidesThePen() throws {
+    @Test func anOpenPictureTakesTheDrawingUntilItIsClosed() throws {
         let guest = try guest()
         guest.call("SetPort", [guest.window()])
         _ = guest.write(0x300, [0, 1, 0, 2, 0, 30, 0, 40])
@@ -51,7 +51,9 @@ import Testing
         guest.call("MoveTo", [0, 5])
         guest.call("LineTo", [20, 5])
         #expect(try color(guest, 5, 10) == .black)
-        // Closing again shows the pen no further.
+        // The picture is no longer the empty one it began as.
+        #expect(guest.call("GetHandleSize", [picture]) > 42)
+        // Closing again is nothing.
         guest.call("ClosePicture")
         guest.call("HidePen")
         guest.call("MoveTo", [0, 8])

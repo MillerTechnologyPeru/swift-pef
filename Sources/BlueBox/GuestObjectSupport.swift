@@ -66,7 +66,7 @@ extension GuestImport {
         #if QuickDraw3D
         if GuestQuickDraw3D.serves(name) { return true }
         #endif
-        return weakLibraries.contains(name)
+        return weakLibraries.contains(name) || GuestRAVE.serves(name)
     }
 
     /// Whether a weak import gets an address: a call BlueBox serves does, so a program that tests for it
